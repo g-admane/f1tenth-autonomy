@@ -1,0 +1,12 @@
+# Compatibility versions tested with Python 3.12, ROS 2 Jazzy, and F1TENTH Gym.
+# The upstream f1tenth_gym setup.py pins older versions that do not install on
+# Python 3.12, so install this project's simulator copy with --no-deps.
+numpy==1.26.4
+gym==0.26.2
+numba==0.59.1
+pyglet==1.4.11
+Pillow==10.2.0
+PyOpenGL==3.1.10
+transforms3d==0.4.2
+scipy==1.11.4
+PyYAML==6.0.1

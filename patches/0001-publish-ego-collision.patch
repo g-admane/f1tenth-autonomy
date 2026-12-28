@@ -1,0 +1,36 @@
+--- a/f1tenth_gym_ros/gym_bridge.py
++++ b/f1tenth_gym_ros/gym_bridge.py
+@@ -32,6 +32,7 @@
+ from geometry_msgs.msg import Transform
+ from geometry_msgs.msg import Quaternion
+ from ackermann_msgs.msg import AckermannDriveStamped
++from std_msgs.msg import Bool
+ from tf2_ros import TransformBroadcaster
+ 
+ import gym
+@@ -143,6 +144,8 @@
+         # publishers
+         self.ego_scan_pub = self.create_publisher(LaserScan, ego_scan_topic, 10)
+         self.ego_odom_pub = self.create_publisher(Odometry, ego_odom_topic, 10)
++        self.ego_collision_pub = self.create_publisher(
++            Bool, self.ego_namespace + '/collision', 10)
+         self.ego_drive_published = False
+         if num_agents == 2:
+             self.opp_scan_pub = self.create_publisher(LaserScan, opp_scan_topic, 10)
+@@ -268,6 +271,8 @@
+             opp_scan.ranges = self.opp_scan
+             self.opp_scan_pub.publish(opp_scan)
+ 
++        self.ego_collision_pub.publish(Bool(data=self.ego_collision))
++
+         # pub tf
+         self._publish_odom(ts)
+         self._publish_transforms(ts)
+@@ -291,6 +296,7 @@
+         self.ego_speed[0] = self.obs['linear_vels_x'][0]
+         self.ego_speed[1] = self.obs['linear_vels_y'][0]
+         self.ego_speed[2] = self.obs['ang_vels_z'][0]
++        self.ego_collision = bool(self.obs['collisions'][0])
+ 
+         
+ 

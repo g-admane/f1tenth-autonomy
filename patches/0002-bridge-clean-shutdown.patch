@@ -1,0 +1,21 @@
+--- a/f1tenth_gym_ros/gym_bridge.py
++++ b/f1tenth_gym_ros/gym_bridge.py
+@@ -424,7 +424,17 @@
+ def main(args=None):
+     rclpy.init(args=args)
+     gym_bridge = GymBridge()
+-    rclpy.spin(gym_bridge)
++    try:
++        rclpy.spin(gym_bridge)
++    except KeyboardInterrupt:
++        pass
++    finally:
++        try:
++            gym_bridge.destroy_node()
++        except KeyboardInterrupt:
++            pass
++        if rclpy.ok():
++            rclpy.shutdown()
+ 
+ if __name__ == '__main__':
+     main()

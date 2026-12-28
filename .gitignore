@@ -1,0 +1,31 @@
+# ROS 2 build and runtime output
+build/
+install/
+log/
+
+# Python and test caches
+__pycache__/
+*.pyc
+*.pyo
+*.nbc
+*.nbi
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ROS bag and large generated data
+*.bag
+*.db3
+*.mcap
+results/*_bag/
+results/**/odom.csv
+results/*.log
+
+# Project-local runtime state
+.ros/
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store

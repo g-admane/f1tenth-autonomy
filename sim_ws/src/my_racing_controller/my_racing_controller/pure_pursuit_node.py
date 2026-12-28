@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""
+Pure-pursuit controller for the F1TENTH Nürburgring baseline.
+
+The node follows a closed raceline using odometry in the map frame. It is
+deliberately independent of AMCL so the baseline can be validated before
+localization is added.
+"""
+
+import math
+import os
+
+from ackermann_msgs.msg import AckermannDriveStamped
+from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry, Path
+import numpy as np
+import rclpy
+from rclpy.node import Node
+
+WHEELBASE = 0.33
+
+
+class PurePursuitNode(Node):
+    """Pure-pursuit controller for the F1TENTH Nürburgring baseline."""
+
+    def __init__(self):
+        """Create the controller, load the raceline, and set up ROS interfaces."""
+        super().__init__('pure_pursuit_node')
+
+        self.declare_parameter('odom_topic', '/ego_racecar/odom')
+        self.declare_parameter('drive_topic', '/drive')
+        self.declare_parameter('path_topic', '/tracked_path')
+        self.declare_parameter('path_file', '')
+        self.declare_parameter('lookahead_distance', 1.1)
+        self.declare_parameter('lookahead_speed_gain', 0.12)
+        self.declare_parameter('speed_scale', 0.55)
+        self.declare_parameter('max_speed', 4.0)
+        self.declare_parameter('steering_limit', 0.4)
+        self.declare_parameter('control_rate', 50.0)
+        self.declare_parameter('stop_after_laps', 1)
+        self.declare_parameter('lap_arming_fraction', 0.5)
+        self.declare_parameter('lap_radius', 0.5)
+
+        self.odom_topic = self.get_parameter('odom_topic').value
+        self.drive_topic = self.get_parameter('drive_topic').value
+        self.path_topic = self.get_parameter('path_topic').value
+        self.lookahead_distance = float(self.get_parameter('lookahead_distance').value)
+        self.lookahead_speed_gain = float(self.get_parameter('lookahead_speed_gain').value)
+        self.speed_scale = float(self.get_parameter('speed_scale').value)
+        self.max_speed = float(self.get_parameter('max_speed').value)
+        self.steering_limit = float(self.get_parameter('steering_limit').value)
+        self.control_rate = float(self.get_parameter('control_rate').value)
+        self.stop_after_laps = int(self.get_parameter('stop_after_laps').value)
+        self.lap_arming_fraction = float(self.get_parameter('lap_arming_fraction').value)
+        self.lap_radius = float(self.get_parameter('lap_radius').value)
+
+        path_file = self.get_parameter('path_file').value
+        if not path_file:
+            path_file = os.path.join(
+                get_package_share_directory('my_racing_controller'),
+                'config',
+                'nuerburgring_raceline.csv',
+            )
+        self.path_file = path_file
+
+        try:
+            self.xy, self.speed_profile, self.s_total = self._load_path(self.path_file)
+        except Exception as exc:
+            self.get_logger().fatal(f'Failed to load raceline {self.path_file}: {exc}')
+            raise
+
+        self.n = len(self.xy)
+        self.s = self._arc_length(self.xy)
+        self.s_ext = np.concatenate(([self.s[0]], self.s, [self.s_total]))
+        self.xy_ext = np.vstack((self.xy[0], self.xy, self.xy[0]))
+        self.speed = 0.0
+        self.pose = None
+        self.max_index = 0
+        self.index = 0
+        self.lap_count = 0
+        self.lap_armed = False
+        self.finished = False
+        self.run_started_at = None
+
+        self.drive_pub = self.create_publisher(AckermannDriveStamped, self.drive_topic, 10)
+        self.path_pub = self.create_publisher(Path, self.path_topic, 10)
+        self.odom_sub = self.create_subscription(
+            Odometry, self.odom_topic, self._odom_callback, 10
+        )
+
+        self.create_timer(1.0 / self.control_rate, self._control_loop)
+        self.create_timer(1.0, self._publish_path)
+
+        self.get_logger().info(
+            f'Loaded {self.n} waypoints from {self.path_file} '
+            f'(length {self.s_total:.2f} m, speed scale {self.speed_scale:.2f})'
+        )
+
+    @staticmethod
+    def _arc_length(xy):
+        if len(xy) < 2:
+            raise ValueError('raceline needs at least two points')
+        diffs = np.diff(xy, axis=0)
+        seg = np.hypot(diffs[:, 0], diffs[:, 1])
+        return np.concatenate(([0.0], np.cumsum(seg)))
+
+    def _load_path(self, path_file):
+        data = np.loadtxt(path_file, delimiter=',', skiprows=1)
+        if data.ndim != 2 or data.shape[1] < 5 or data.shape[0] < 2:
+            raise ValueError('expected x,y,psi,kappa,vx rows')
+        xy = data[:, :2].astype(float)
+        speed = data[:, 4].astype(float)
+        s = self._arc_length(xy)
+        closing = float(np.hypot(*(xy[0] - xy[-1])))
+        return xy, speed, float(s[-1] + closing)
+
+    def _odom_callback(self, msg):
+        pose = msg.pose.pose
+        quat = pose.orientation
+        self.pose = np.array([pose.position.x, pose.position.y], dtype=float)
+        self.yaw = math.atan2(
+            2.0 * (quat.w * quat.z + quat.x * quat.y),
+            1.0 - 2.0 * (quat.y * quat.y + quat.z * quat.z),
+        )
+        self.speed = float(msg.twist.twist.linear.x)
+
+    def _publish_path(self):
+        path = Path()
+        path.header.stamp = self.get_clock().now().to_msg()
+        path.header.frame_id = 'map'
+        for x, y in self.xy:
+            pose = PoseStamped()
+            pose.header = path.header
+            pose.pose.position.x = float(x)
+            pose.pose.position.y = float(y)
+            pose.pose.orientation.w = 1.0
+            path.poses.append(pose)
+        self.path_pub.publish(path)
+
+    def _target(self, s_value):
+        s_value = s_value % self.s_total
+        return np.array(
+            [
+                np.interp(s_value, self.s_ext, self.xy_ext[:, 0]),
+                np.interp(s_value, self.s_ext, self.xy_ext[:, 1]),
+            ]
+        )
+
+    def _control_loop(self):
+        if self.pose is None:
+            return
+
+        if self.run_started_at is None:
+            self.run_started_at = self.get_clock().now()
+
+        if self.finished:
+            self._publish_drive(0.0, 0.0)
+            return
+
+        x, y = self.pose
+        distances = np.hypot(self.xy[:, 0] - x, self.xy[:, 1] - y)
+        self.index = int(np.argmin(distances))
+        self.max_index = max(self.max_index, self.index)
+
+        if self.lap_arming_fraction > 0.0:
+            if self.max_index >= int(self.lap_arming_fraction * self.n):
+                self.lap_armed = True
+
+        start_distance = float(np.hypot(*(self.xy[0] - self.pose)))
+        if self.lap_armed and start_distance < self.lap_radius:
+            self.lap_count += 1
+            self.lap_armed = False
+            elapsed = (self.get_clock().now() - self.run_started_at).nanoseconds / 1e9
+            self.get_logger().info(
+                f'Lap {self.lap_count} complete at index {self.index}; '
+                f'odom speed {self.speed:.2f} m/s; wall time {elapsed:.2f} s'
+            )
+            if self.stop_after_laps > 0 and self.lap_count >= self.stop_after_laps:
+                self.finished = True
+                self._publish_drive(0.0, 0.0)
+                self.get_logger().info('Stop condition reached; commanding zero speed')
+                return
+
+        lookahead = self.lookahead_distance + self.lookahead_speed_gain * abs(self.speed)
+        target = self._target(self.s[self.index] + lookahead)
+        steering = self._compute_steering(
+            self.pose, self.yaw, target, WHEELBASE, self.steering_limit
+        )
+        speed = min(self.speed_profile[self.index] * self.speed_scale, self.max_speed)
+        self._publish_drive(speed, steering)
+
+    @staticmethod
+    def _compute_steering(pose, yaw, target, wheelbase=WHEELBASE, steering_limit=0.4):
+        """Return pure-pursuit steering for a target point in the map frame."""
+        dx = target[0] - pose[0]
+        dy = target[1] - pose[1]
+        local_x = math.cos(yaw) * dx + math.sin(yaw) * dy
+        local_y = -math.sin(yaw) * dx + math.cos(yaw) * dy
+        chord = max(0.2, math.hypot(dx, dy))
+        steering = math.atan2(
+            2.0 * wheelbase * math.sin(math.atan2(local_y, local_x)), chord
+        )
+        return float(np.clip(steering, -steering_limit, steering_limit))
+
+    def _publish_drive(self, speed, steering):
+        msg = AckermannDriveStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'base_link'
+        msg.drive.speed = float(speed)
+        msg.drive.steering_angle = float(steering)
+        self.drive_pub.publish(msg)
+
+
+def main(args=None):
+    """Run the controller node."""
+    rclpy.init(args=args)
+    node = PurePursuitNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            node.destroy_node()
+        except KeyboardInterrupt:
+            pass
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

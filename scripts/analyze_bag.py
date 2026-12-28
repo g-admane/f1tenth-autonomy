@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Analyze a baseline ROS 2 bag and write CSV plus summary metrics.
+
+Usage:
+    source env.sh
+    python3 scripts/analyze_bag.py \
+        --bag results/baseline_bag \
+        --raceline sim_ws/src/my_racing_controller/config/nuerburgring_raceline.csv \
+        --output-dir results/baseline_analysis
+"""
+
+import argparse
+import csv
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+import rosbag2_py
+from nav_msgs.msg import Odometry
+from rclpy.serialization import deserialize_message
+from rosidl_runtime_py.utilities import get_message
+from std_msgs.msg import Bool
+
+
+def yaw_from_quaternion(q):
+    return math.atan2(
+        2.0 * (q.w * q.z + q.x * q.y),
+        1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+    )
+
+
+def detect_storage_id(bag_dir):
+    bag_path = Path(bag_dir)
+    if any(bag_path.glob('*.mcap')):
+        return 'mcap'
+    if any(bag_path.glob('*.db3')):
+        return 'sqlite3'
+    raise ValueError(f'could not detect bag storage format in {bag_dir}')
+
+
+def read_bag(bag_dir, odom_topic, collision_topic):
+    reader = rosbag2_py.SequentialReader()
+    reader.open(
+        rosbag2_py.StorageOptions(uri=str(bag_dir), storage_id=detect_storage_id(bag_dir)),
+        rosbag2_py.ConverterOptions(
+            input_serialization_format='cdr',
+            output_serialization_format='cdr',
+        ),
+    )
+    types = {topic.name: topic.type for topic in reader.get_all_topics_and_types()}
+
+    odom_topic_type = types.get(odom_topic)
+    collision_topic_type = types.get(collision_topic)
+    odom_cls = get_message(odom_topic_type) if odom_topic_type else Odometry
+    collision_cls = get_message(collision_topic_type) if collision_topic_type else Bool
+
+    odom_rows = []
+    collisions = []
+
+    while reader.has_next():
+        topic, data, timestamp_ns = reader.read_next()
+        t = timestamp_ns / 1e9
+        if topic == odom_topic:
+            msg = deserialize_message(data, odom_cls)
+            pose = msg.pose.pose
+            odom_rows.append(
+                (
+                    t,
+                    pose.position.x,
+                    pose.position.y,
+                    yaw_from_quaternion(pose.orientation),
+                    msg.twist.twist.linear.x,
+                )
+            )
+        elif topic == collision_topic:
+            msg = deserialize_message(data, collision_cls)
+            collisions.append((t, bool(msg.data)))
+
+    return odom_rows, collisions
+
+
+def analyze(odom_rows, collisions, raceline_path, output_dir):
+    if len(odom_rows) < 2:
+        raise ValueError('bag does not contain enough odometry samples')
+
+    odom = np.asarray(odom_rows, dtype=float)
+    times = odom[:, 0]
+    pos = odom[:, 1:3]
+    speed = odom[:, 3 + 1]
+
+    raceline = np.loadtxt(raceline_path, delimiter=',', skiprows=1)
+    path_xy = raceline[:, :2]
+    path_speed = raceline[:, 4]
+    diffs = np.diff(path_xy, axis=0)
+    seg = np.hypot(diffs[:, 0], diffs[:, 1])
+    path_length = float(seg.sum() + np.hypot(*(path_xy[0] - path_xy[-1])))
+
+    tree = cKDTree(path_xy)
+    cross_track, nearest_idx = tree.query(pos)
+    distance = float(np.sum(np.hypot(np.diff(pos[:, 0]), np.diff(pos[:, 1]))))
+    cumulative = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(pos[:, 0]), np.diff(pos[:, 1])))))
+
+    start = pos[0]
+    start_distance = np.hypot(pos[:, 0] - start[0], pos[:, 1] - start[1])
+    moving_candidates = np.where(speed > 0.2)[0]
+    move_idx = int(moving_candidates[0]) if len(moving_candidates) else 0
+
+    # A lap is detected after the car has clearly travelled around the track
+    # and has returned to the start region. This mirrors the controller's
+    # own lap gate and is reported as the first returned crossing.
+    progress_gate = 0.8 * path_length
+    lap_candidates = np.where(
+        (cumulative > progress_gate) & (start_distance < 0.5) & (np.arange(len(pos)) > move_idx)
+    )[0]
+    lap_idx = int(lap_candidates[0]) if len(lap_candidates) else None
+    lap_time = float(times[lap_idx] - times[move_idx]) if lap_idx is not None else None
+    lap_time_from_bag_start = float(times[lap_idx] - times[0]) if lap_idx is not None else None
+
+    collision_times = [t for t, flag in collisions if flag]
+    first_collision = min(collision_times) if collision_times else None
+
+    # The collision channel is sampled by the bridge at the publish rate,
+    # so this counts collision samples rather than unique physical events.
+    collision_samples = len(collision_times)
+
+    metrics = {
+        'odom_samples': int(len(odom)),
+        'duration_s': float(times[-1] - times[0]),
+        'odom_rate_hz': float((len(odom) - 1) / max(1e-9, times[-1] - times[0])),
+        'distance_m': distance,
+        'path_length_m': path_length,
+        'max_speed_mps': float(speed.max()),
+        'mean_speed_mps': float(speed.mean()),
+        'final_speed_mps': float(speed[-1]),
+        'max_cross_track_m': float(cross_track.max()),
+        'mean_cross_track_m': float(cross_track.mean()),
+        'p95_cross_track_m': float(np.percentile(cross_track, 95)),
+        'max_progress_fraction': float(nearest_idx.max() / (len(path_xy) - 1)),
+        'lap_detected': lap_idx is not None,
+        'lap_time_wall_s': lap_time,
+        'lap_time_from_bag_start_wall_s': lap_time_from_bag_start,
+        'collision_samples': collision_samples,
+        'collision_seen': collision_samples > 0,
+        'first_collision_wall_time': first_collision,
+        'raceline_start_speed_mps': float(path_speed[0]),
+        'odom_speed_start_mps': float(speed[0]),
+        'start_xy': [float(start[0]), float(start[1])],
+    }
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with open(output_dir / 'odom.csv', 'w', newline='') as handle:
+        writer = csv.writer(handle)
+        writer.writerow(['time_s', 'x', 'y', 'yaw_rad', 'speed_mps'])
+        writer.writerows(odom_rows)
+
+    with open(output_dir / 'metrics.json', 'w') as handle:
+        json.dump(metrics, handle, indent=2, sort_keys=True)
+
+    return metrics
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--bag', required=True)
+    parser.add_argument('--raceline', required=True)
+    parser.add_argument('--output-dir', required=True)
+    parser.add_argument('--odom-topic', default='/ego_racecar/odom')
+    parser.add_argument('--collision-topic', default='/ego_racecar/collision')
+    args = parser.parse_args()
+
+    odom_rows, collisions = read_bag(args.bag, args.odom_topic, args.collision_topic)
+    metrics = analyze(odom_rows, collisions, args.raceline, args.output_dir)
+    print(json.dumps(metrics, indent=2, sort_keys=True))
+
+
+if __name__ == '__main__':
+    main()

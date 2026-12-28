@@ -1,0 +1,26 @@
+{
+  "collision_samples": 0,
+  "collision_seen": false,
+  "distance_m": 434.55226710102284,
+  "duration_s": 121.92363238334656,
+  "final_speed_mps": 3.94852957398564e-47,
+  "first_collision_wall_time": null,
+  "lap_detected": true,
+  "lap_time_from_bag_start_wall_s": 116.51626300811768,
+  "lap_time_wall_s": 116.48851108551025,
+  "max_cross_track_m": 0.13529366060362263,
+  "max_progress_fraction": 1.0,
+  "max_speed_mps": 3.9999999999999956,
+  "mean_cross_track_m": 0.05626834547493535,
+  "mean_speed_mps": 3.5640413576681147,
+  "odom_rate_hz": 249.99255192927828,
+  "odom_samples": 30481,
+  "odom_speed_start_mps": 0.0,
+  "p95_cross_track_m": 0.0981238709173017,
+  "path_length_m": 433.891024667276,
+  "raceline_start_speed_mps": 8.0,
+  "start_xy": [
+    0.5128963,
+    -0.6431496
+  ]
+}
