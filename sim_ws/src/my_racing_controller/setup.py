@@ -21,12 +21,13 @@ setup(
     zip_safe=True,
     maintainer='Gaurav',
     maintainer_email='92022020+g-admane@users.noreply.github.com',
-    description='Pure Pursuit baseline for F1TENTH on the Nürburgring map',
+    description='Pure Pursuit and LiDAR safety for F1TENTH on the Nürburgring map',
     license='GPL-3.0-only',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
             'pure_pursuit_node = my_racing_controller.pure_pursuit_node:main',
+            'safety_node = my_racing_controller.safety_node:main',
         ],
     },
 )

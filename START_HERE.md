@@ -28,7 +28,7 @@ The current milestone is intentionally conservative:
 - It stops after the lap.
 - We record the result.
 
-That is the baseline. Later we can add LiDAR safety, localization, faster driving, and better controllers.
+That is the baseline. A simple LiDAR safety layer is now added. Later we can improve it, add localization, drive faster, and add better controllers.
 
 F1TENTH stands for Formula 1/TENTH scale. It is a 1:10 scale autonomous racing car used in research and education. It has Ackermann steering, a LiDAR scanner, a map, and a standard set of benchmarks. F1TENTH Gym is the simulator version of this platform.
 
@@ -230,8 +230,12 @@ Nürburgring map + raceline
   publishes /ego_racecar/odom
   publishes /ego_racecar/collision
             |
-            v
-  pure_pursuit_node
+            +----------------------> safety_node
+            |                        reads /scan
+            |                        publishes /safety/speed_limit
+            |                                  |
+            v                                  v
+  pure_pursuit_node <----------------- speed limit
   reads position
   looks at raceline
   computes steering + speed
@@ -345,6 +349,12 @@ The map YAML tells ROS where the image is, what resolution it has, and where the
 
 The default launch starts only the bridge and controller and is headless. There is no Nav2 and no AMCL in this baseline. Running the optional `run_baseline_viz.sh` adds a map server, robot state publisher, and RViz for display. The map server is now used for RViz display, but the controller still follows odometry.
 
+### Added a LiDAR safety layer
+
+The optional `safety_node` reads `/scan`, checks a ±12 degree forward cone, and publishes a speed limit. It starts slowing when the nearest forward return is below 1.50 m and commands zero speed below 0.60 m. The controller caps its requested speed with that limit.
+
+The safety node is enabled with `use_safety:=true`. The `run_safety.sh` script turns it on. The controller is configured to require safety messages in that mode, so if the safety node disappears it commands zero speed.
+
 ### Added collision output
 
 The upstream bridge already received collision information from the simulator but did not publish it as a ROS topic. I added a small patch that publishes `/ego_racecar/collision`.
@@ -367,7 +377,7 @@ You need to source it in every new terminal.
 
 ### Added analysis scripts
 
-- `scripts/analyze_bag.py` reads the recorded odometry and collision topics and writes metrics.
+- `scripts/analyze_bag.py` reads recorded odometry, collision, and safety topics and writes metrics.
 - `scripts/plot_trajectory.py` draws the lap over the map.
 
 ### Added tests
@@ -377,6 +387,7 @@ The tests check:
 - the raceline shape and length;
 - that the raceline points are on free map cells;
 - steering direction for straight, left, and right targets;
+- the front-clearance sector and speed-limit curve;
 - lint and docstring style.
 
 ### Fixed the colcon build
@@ -479,6 +490,19 @@ Live RViz mode:
 bash scripts/run_baseline_viz.sh
 ```
 
+Safety-enabled mode:
+
+```bash
+bash scripts/run_safety.sh
+bash scripts/run_safety_viz.sh
+```
+
+Static obstacle stop test:
+
+```bash
+bash scripts/run_safety_obstacle.sh
+```
+
 The headless mode starts two processes:
 
 - `gym_bridge`
@@ -490,6 +514,8 @@ The RViz mode starts those two plus:
 - `lifecycle_manager`
 - `robot_state_publisher`
 - `rviz2`
+
+Safety mode also starts `safety_node`. The safety node prints `Safety CLEAR`, `Safety SLOW`, or `Safety STOP` when its front clearance crosses the thresholds. A safety run that stays on the clean track normally prints `Safety CLEAR` and occasional `Safety SLOW` messages.
 
 The controller will log:
 
@@ -619,6 +645,46 @@ Press `Ctrl+C` in those extra terminals when you are done. Use the same terminal
 
 ---
 
+## 9.1 The LiDAR safety layer
+
+The safety layer is a separate node so the controller does not have to know how obstacle detection works.
+
+At 50 Hz, it:
+
+1. Reads the latest `/scan`.
+2. Keeps beams within ±12 degrees of the car's forward direction.
+3. Takes the smallest valid range in that sector.
+4. Maps that range to a speed limit.
+5. Publishes `/safety/speed_limit` and `/safety/front_clearance`.
+
+The speed limit is zero below 0.60 m. Between 0.60 m and 1.50 m it rises from 0.40 m/s to 4.00 m/s. Above 1.50 m it stays at 4.00 m/s. The controller takes the minimum of its normal speed and this limit.
+
+On a clean lap the car does not stop because the closest forward wall stays beyond the 0.60 m stop distance. It does slow slightly in tight sections. The measured cost was 0.6 seconds on a 116.5 second lap.
+
+The obstacle test uses a second map with a 0.8 m black square at the 100 m point on the raceline. The car slows, logs `Safety STOP: obstacle at 0.59 m`, and stops. In the recorded run it stopped at 29.6 seconds with 0.49 m minimum front clearance and no collision.
+
+Run the safety layer yourself with:
+
+```bash
+bash scripts/run_safety.sh
+```
+
+Or watch it in RViz:
+
+```bash
+bash scripts/run_safety_viz.sh
+```
+
+Or run the obstacle test:
+
+```bash
+bash scripts/run_safety_obstacle.sh
+```
+
+This is a first safety layer. It uses fixed distances and a forward cone. It does not estimate time to collision, predict a moving obstacle's path, or guarantee a minimum stopping distance at every speed.
+
+---
+
 ## 10. What the numbers mean
 
 The final verified run gave:
@@ -639,6 +705,10 @@ Cross-track error is the distance between the car and the nearest point on the r
 
 The lap time is a wall-clock measurement from the bag timestamps. The simulator runs close to real time on this machine.
 
+The safety-enabled clean lap was 117.1 s. It had no collisions, 394 speed-limit interventions (6.4% of recorded post-start samples), a minimum front clearance of 1.13 m, and a minimum speed limit of 2.52 m/s. It did not stop. The safety layer cost about 0.6 s, or 0.5%, on this lap.
+
+The obstacle test stopped at 29.6 s, 0.49 m from the obstacle, with no collision. It did not finish the lap because the obstacle remains in the car's path.
+
 ---
 
 ## 11. What this baseline does not do yet
@@ -649,7 +719,6 @@ It does not:
 - use AMCL;
 - use Nav2;
 - use a map server for localization (the optional RViz view uses it for display only);
-- use LiDAR for emergency braking;
 - handle moving obstacles;
 - drive at the raceline's full speed;
 - compare multiple controllers;
@@ -657,10 +726,12 @@ It does not:
 - run on a physical car;
 - have a video/GIF yet.
 
+The safety layer is now present, but it is intentionally simple. It uses fixed distances and a forward cone. It does not yet model stopping distance as a function of speed or predict moving obstacles.
+
 The next technical milestones are:
 
-1. Add a simple LiDAR safety layer.
-2. Improve the RViz view with a clearer car marker and track overview.
+1. Upgrade the safety layer with speed-dependent stopping distance and time-to-collision.
+2. Test moving obstacles and recovery behavior.
 3. Add Stanley and MPC/MPPI controllers.
 4. Add AMCL and a localization pipeline.
 5. Add multiple seeds and a full benchmark table.
@@ -875,11 +946,12 @@ For now, we are intentionally slowing down. The sequence is:
 1. Fix the build. Done.
 2. Run the baseline yourself. Done.
 3. Understand the output and the topic flow.
-4. Watch it live in RViz.
-5. Add safety.
-6. Add localization.
-7. Compare controllers.
-8. Then go back to GitHub.
+4. Watch it live in RViz. Done.
+5. Add the safety layer. Done.
+6. Upgrade the safety layer.
+7. Add localization.
+8. Compare controllers.
+9. Then return to GitHub maintenance and profile polish.
 
 ---
 
@@ -897,6 +969,13 @@ bash scripts/run_baseline.sh
 
 # Optional live RViz view
 bash scripts/run_baseline_viz.sh
+
+# Safety mode
+bash scripts/run_safety.sh
+bash scripts/run_safety_viz.sh
+
+# Static obstacle test
+bash scripts/run_safety_obstacle.sh
 ```
 
 ### Stop it
@@ -933,6 +1012,9 @@ START_HERE.md                                  this file
 env.sh                                         environment setup
 scripts/run_baseline.sh                        start the headless run
 scripts/run_baseline_viz.sh                    start the run with live RViz
+scripts/run_safety.sh                          start with LiDAR safety
+scripts/run_safety_viz.sh                      start safety with live RViz
+scripts/run_safety_obstacle.sh                 static obstacle stop test
 scripts/analyze_bag.py                         measure a recorded run
 scripts/plot_trajectory.py                     draw the path
 sim_ws/src/my_racing_controller/               controller, launch, tests, map, raceline
@@ -949,6 +1031,8 @@ results/baseline_analysis/trajectory.png       current result image
 | `/ego_racecar/odom` | `nav_msgs/msg/Odometry` | bridge output, controller input |
 | `/ego_racecar/collision` | `std_msgs/msg/Bool` | bridge output |
 | `/tracked_path` | `nav_msgs/msg/Path` | controller output |
+| `/safety/speed_limit` | `std_msgs/msg/Float32` | safety node output, controller input |
+| `/safety/front_clearance` | `std_msgs/msg/Float32` | safety node output |
 
 ---
 
@@ -958,6 +1042,7 @@ If you forget everything else, remember this:
 
 - The simulator is the **world**.
 - The bridge is the **translator**.
+- The safety node is the **guardian** that watches the front cone.
 - The controller is the **driver**.
 - `/drive` is the **steering wheel and pedal**.
 - `/scan` is the **eyes**.

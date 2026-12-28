@@ -1,9 +1,8 @@
 """
-Headless F1TENTH + Nürburgring baseline launch.
+F1TENTH + Nürburgring baseline launch.
 
-Starts the upstream gym bridge with the project-owned Nürburgring map and a
-Pure Pursuit controller. RViz and Nav2 are intentionally absent from this
-first baseline so the closed-loop dynamics can be verified in isolation.
+Starts the upstream gym bridge with the packaged Nürburgring map and a Pure
+Pursuit controller. Optional arguments add the LiDAR safety node and/or RViz.
 """
 
 import csv
@@ -16,6 +15,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 import yaml
 
 
@@ -31,10 +31,13 @@ def generate_launch_description():
     bridge_share = get_package_share_directory('f1tenth_gym_ros')
 
     path_file = os.path.join(project_share, 'config', 'nuerburgring_raceline.csv')
-    map_base = os.path.join(project_share, 'maps', 'Nuerburgring_map')
+    map_name = os.environ.get('F1TENTH_MAP', 'Nuerburgring_map')
+    map_base = os.path.join(project_share, 'maps', map_name)
     bridge_config = os.path.join(bridge_share, 'config', 'sim.yaml')
     use_rviz = LaunchConfiguration('use_rviz')
+    use_safety = LaunchConfiguration('use_safety')
     rviz_condition = IfCondition(use_rviz)
+    safety_condition = IfCondition(use_safety)
 
     with open(bridge_config, 'r') as handle:
         bridge_params = yaml.safe_load(handle)['bridge']['ros__parameters']
@@ -74,8 +77,28 @@ def generate_launch_description():
                 'lookahead_distance': 1.1,
                 'lookahead_speed_gain': 0.12,
                 'stop_after_laps': 1,
+                'require_safety': ParameterValue(use_safety, value_type=bool),
             }
         ],
+        output='screen',
+    )
+
+    safety_node = Node(
+        package='my_racing_controller',
+        executable='safety_node',
+        name='safety_node',
+        parameters=[
+            {
+                'scan_topic': '/scan',
+                'front_half_angle_deg': 12.0,
+                'stop_distance': 0.6,
+                'slow_distance': 1.5,
+                'min_speed': 0.4,
+                'max_speed': 4.0,
+                'scan_timeout': 0.25,
+            }
+        ],
+        condition=safety_condition,
         output='screen',
     )
 
@@ -129,7 +152,9 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('use_rviz', default_value='false'),
+        DeclareLaunchArgument('use_safety', default_value='false'),
         bridge,
+        safety_node,
         controller,
         map_server,
         lifecycle_manager,

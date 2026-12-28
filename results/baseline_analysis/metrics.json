@@ -19,6 +19,18 @@
   "p95_cross_track_m": 0.0981238709173017,
   "path_length_m": 433.891024667276,
   "raceline_start_speed_mps": 8.0,
+  "safety_final_limit_mps": null,
+  "safety_first_intervention_time_s": null,
+  "safety_first_stop_time_s": null,
+  "safety_intervention_fraction": null,
+  "safety_intervention_samples": 0,
+  "safety_last_stop_time_s": null,
+  "safety_limit_samples": 0,
+  "safety_min_front_clearance_m": null,
+  "safety_min_front_clearance_time_s": null,
+  "safety_min_limit_mps": null,
+  "safety_startup_limit_samples": 0,
+  "safety_stop_samples": 0,
   "start_xy": [
     0.5128963,
     -0.6431496

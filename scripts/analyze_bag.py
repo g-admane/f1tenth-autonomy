@@ -22,7 +22,7 @@ import rosbag2_py
 from nav_msgs.msg import Odometry
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Float32
 
 
 def yaw_from_quaternion(q):
@@ -41,7 +41,7 @@ def detect_storage_id(bag_dir):
     raise ValueError(f'could not detect bag storage format in {bag_dir}')
 
 
-def read_bag(bag_dir, odom_topic, collision_topic):
+def read_bag(bag_dir, odom_topic, collision_topic, speed_limit_topic, clearance_topic):
     reader = rosbag2_py.SequentialReader()
     reader.open(
         rosbag2_py.StorageOptions(uri=str(bag_dir), storage_id=detect_storage_id(bag_dir)),
@@ -54,11 +54,17 @@ def read_bag(bag_dir, odom_topic, collision_topic):
 
     odom_topic_type = types.get(odom_topic)
     collision_topic_type = types.get(collision_topic)
+    speed_limit_topic_type = types.get(speed_limit_topic)
+    clearance_topic_type = types.get(clearance_topic)
     odom_cls = get_message(odom_topic_type) if odom_topic_type else Odometry
     collision_cls = get_message(collision_topic_type) if collision_topic_type else Bool
+    speed_limit_cls = get_message(speed_limit_topic_type) if speed_limit_topic_type else Float32
+    clearance_cls = get_message(clearance_topic_type) if clearance_topic_type else Float32
 
     odom_rows = []
     collisions = []
+    safety_limits = []
+    clearances = []
 
     while reader.has_next():
         topic, data, timestamp_ns = reader.read_next()
@@ -78,11 +84,18 @@ def read_bag(bag_dir, odom_topic, collision_topic):
         elif topic == collision_topic:
             msg = deserialize_message(data, collision_cls)
             collisions.append((t, bool(msg.data)))
+        elif topic == speed_limit_topic:
+            msg = deserialize_message(data, speed_limit_cls)
+            safety_limits.append((t, float(msg.data)))
+        elif topic == clearance_topic:
+            msg = deserialize_message(data, clearance_cls)
+            clearances.append((t, float(msg.data)))
 
-    return odom_rows, collisions
+    return odom_rows, collisions, safety_limits, clearances
 
 
-def analyze(odom_rows, collisions, raceline_path, output_dir):
+def analyze(odom_rows, collisions, safety_limits, clearances, raceline_path, output_dir,
+            safety_max_speed=4.0):
     if len(odom_rows) < 2:
         raise ValueError('bag does not contain enough odometry samples')
 
@@ -101,7 +114,9 @@ def analyze(odom_rows, collisions, raceline_path, output_dir):
     tree = cKDTree(path_xy)
     cross_track, nearest_idx = tree.query(pos)
     distance = float(np.sum(np.hypot(np.diff(pos[:, 0]), np.diff(pos[:, 1]))))
-    cumulative = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(pos[:, 0]), np.diff(pos[:, 1])))))
+    cumulative = np.concatenate(
+        ([0.0], np.cumsum(np.hypot(np.diff(pos[:, 0]), np.diff(pos[:, 1]))))
+    )
 
     start = pos[0]
     start_distance = np.hypot(pos[:, 0] - start[0], pos[:, 1] - start[1])
@@ -126,6 +141,27 @@ def analyze(odom_rows, collisions, raceline_path, output_dir):
     # so this counts collision samples rather than unique physical events.
     collision_samples = len(collision_times)
 
+    # Ignore the safety node's startup STOP while it waits for the first scan.
+    # Only interventions after the car is actually moving are reported.
+    move_time = float(times[move_idx])
+    limits_after_motion = [(t, v) for t, v in safety_limits if t >= move_time]
+    clearances_after_motion = [(t, v) for t, v in clearances if t >= move_time]
+
+    stop_limits = [(t, v) for t, v in limits_after_motion if v <= 1e-6]
+    intervention_limits = [
+        (t, v) for t, v in limits_after_motion if v < safety_max_speed - 1e-3
+    ]
+    safety_limit_sample_count = len(limits_after_motion)
+    safety_startup_limit_samples = len(safety_limits) - safety_limit_sample_count
+    first_stop_time = min((t for t, _ in stop_limits), default=None)
+    last_stop_time = max((t for t, _ in stop_limits), default=None)
+    first_intervention_time = min((t for t, _ in intervention_limits), default=None)
+    min_clearance = min((v for _, v in clearances_after_motion), default=None)
+    min_clearance_time = (
+        min(clearances_after_motion, key=lambda item: item[1])[0]
+        if clearances_after_motion else None
+    )
+
     metrics = {
         'odom_samples': int(len(odom)),
         'duration_s': float(times[-1] - times[0]),
@@ -148,6 +184,35 @@ def analyze(odom_rows, collisions, raceline_path, output_dir):
         'raceline_start_speed_mps': float(path_speed[0]),
         'odom_speed_start_mps': float(speed[0]),
         'start_xy': [float(start[0]), float(start[1])],
+        'safety_limit_samples': safety_limit_sample_count,
+        'safety_startup_limit_samples': safety_startup_limit_samples,
+        'safety_stop_samples': len(stop_limits),
+        'safety_intervention_samples': len(intervention_limits),
+        'safety_intervention_fraction': (
+            len(intervention_limits) / safety_limit_sample_count
+            if safety_limit_sample_count else None
+        ),
+        'safety_min_limit_mps': (
+            float(min(v for _, v in limits_after_motion))
+            if limits_after_motion else None
+        ),
+        'safety_final_limit_mps': (
+            float(limits_after_motion[-1][1]) if limits_after_motion else None
+        ),
+        'safety_first_stop_time_s': (
+            float(first_stop_time - move_time) if first_stop_time is not None else None
+        ),
+        'safety_last_stop_time_s': (
+            float(last_stop_time - move_time) if last_stop_time is not None else None
+        ),
+        'safety_first_intervention_time_s': (
+            float(first_intervention_time - move_time)
+            if first_intervention_time is not None else None
+        ),
+        'safety_min_front_clearance_m': min_clearance,
+        'safety_min_front_clearance_time_s': (
+            float(min_clearance_time - move_time) if min_clearance_time is not None else None
+        ),
     }
 
     output_dir = Path(output_dir)
@@ -170,10 +235,19 @@ def main():
     parser.add_argument('--output-dir', required=True)
     parser.add_argument('--odom-topic', default='/ego_racecar/odom')
     parser.add_argument('--collision-topic', default='/ego_racecar/collision')
+    parser.add_argument('--speed-limit-topic', default='/safety/speed_limit')
+    parser.add_argument('--clearance-topic', default='/safety/front_clearance')
+    parser.add_argument('--safety-max-speed', type=float, default=4.0)
     args = parser.parse_args()
 
-    odom_rows, collisions = read_bag(args.bag, args.odom_topic, args.collision_topic)
-    metrics = analyze(odom_rows, collisions, args.raceline, args.output_dir)
+    odom_rows, collisions, safety_limits, clearances = read_bag(
+        args.bag, args.odom_topic, args.collision_topic,
+        args.speed_limit_topic, args.clearance_topic,
+    )
+    metrics = analyze(
+        odom_rows, collisions, safety_limits, clearances,
+        args.raceline, args.output_dir, args.safety_max_speed,
+    )
     print(json.dumps(metrics, indent=2, sort_keys=True))
 
 

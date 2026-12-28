@@ -82,6 +82,16 @@ There was no Git metadata, top-level README, license, analysis script, or test f
 - Added a `COLCON_IGNORE` marker to `f1tenth_gym` so a normal full `colcon build` does not try to build the Python simulator library as a ROS package.
 - Fixed package metadata placeholders and lint/docstring failures.
 
+### LiDAR safety layer
+
+- Added `safety_node` and pure `safety_logic` functions.
+- The node reads `/scan`, evaluates a ±12 degree forward sector, and publishes `/safety/speed_limit` and `/safety/front_clearance`.
+- Default thresholds are 1.50 m for slowing and 0.60 m for stopping, with a 0.40 to 4.00 m/s speed limit range.
+- The controller caps its requested speed and can require fresh safety messages, stopping if they disappear.
+- Added `run_safety.sh`, `run_safety_viz.sh`, and the static-obstacle test scripts.
+- Added an obstacle test map and its generation script. The map is derived from the GPL Nürburgring map.
+- Extended `analyze_bag.py` to report safety interventions, stops, and front clearance.
+
 ### Bridge patch
 
 The upstream bridge did not publish collision state. A small local patch, `patches/0001-publish-ego-collision.patch`, adds:
@@ -96,8 +106,7 @@ The patches are separated so they can be proposed upstream once the project's us
 ### What remains intentionally untouched
 
 - `ros2_ws` is still present as an archive of the older custom stack. It is not part of the F1TENTH baseline and should not be used for evidence of Nürburgring autonomy until its simulator and map are made consistent or removed.
-- Upstream `f1tenth_gym` and `f1tenth_gym_ros` are third-party code. The only local bridge change is the separated collision patch.
-- The default package metadata still needs a real maintainer name and email before publication. The current value is a placeholder.
+- Upstream `f1tenth_gym` and `f1tenth_gym_ros` are third-party code. The local bridge changes are the separated collision and clean-shutdown patches.
 
 ## Baseline results
 
@@ -145,6 +154,26 @@ The recorded trajectory is at `results/baseline_analysis/trajectory.png`. The JS
 - It does not prove competitive lap times.
 - It is one controller with one deterministic run, not yet a multi-controller or multi-seed benchmark.
 
+### LiDAR safety results
+
+Two safety runs were recorded. The clean-lap run compared the safety node against the baseline. The obstacle run used a test map with a 0.8 m obstacle at the 100 m point of the raceline.
+
+| Run | Lap time | Collisions | Safety interventions | Min front clearance | Min speed limit |
+|---|---:|---:|---:|---:|---:|
+| Baseline, safety off | 116.5 s | 0 | 0 | n/a | n/a |
+| Safety on, clean track | 117.1 s | 0 | 394 samples (6.4%) | 1.13 m | 2.52 m/s |
+| Safety on, static obstacle | no lap | 0 | 628 samples | 0.49 m | 0.0 m/s |
+
+The clean safety lap finished 0.6 s (0.5%) slower than the baseline. It did not issue a STOP. The obstacle test stopped at 29.6 s and stayed stopped; it did not complete the lap, as expected.
+
+Safety outputs are in `results/safety_clean_analysis/` and `results/safety_obstacle_analysis/`.
+
+### What the safety layer does not prove
+
+- It does not prove collision avoidance under sensor noise, latency, or moving obstacles.
+- It uses a fixed forward cone and fixed distances, so it is not a complete safety case.
+- It does not compute a speed-dependent stopping distance or time to collision yet.
+
 ## Current test status
 
 ```bash
@@ -154,11 +183,12 @@ colcon test --packages-select my_racing_controller
 colcon test-result --verbose
 ```
 
-The package test suite reports **5 passed, 1 skipped**. The skipped test is the default `ament_copyright` template test, which is skipped because the package does not yet have per-file copyright headers. The implemented tests cover:
+The package test suite reports **9 passed, 1 skipped**. The skipped test is the default `ament_copyright` template test, which is skipped because the package does not yet have per-file copyright headers. The implemented tests cover:
 
 - raceline shape and length;
 - map/free-space consistency for all raceline points;
 - steering direction for straight, left, and right targets;
+- front-sector selection and speed-limit mapping for the safety layer;
 - flake8 lint;
 - PEP 257 docstring checks.
 
@@ -169,13 +199,14 @@ The package test suite reports **5 passed, 1 skipped**. The skipped test is the 
 - `run_baseline.sh` currently assumes a prebuilt workspace. A fresh clone needs one `colcon build` first.
 - The bridge's upstream parameter declarations produce deprecation warnings on ROS 2 Jazzy. This is a good future upstream cleanup.
 - The custom stack under `ros2_ws` is still an architecturally inconsistent archive. Keep it out of the active path until it is rebuilt or removed.
+- The safety layer uses fixed thresholds and a forward cone. It is not a substitute for a speed-dependent safety case or dynamic-obstacle handling.
 
 ## Recommended next steps
 
-1. Add a `/scan` safety layer with emergency braking and a measured trade-off against lap time.
-2. Publish simulated time and a status topic, then compare controllers over multiple seeds with fixed metrics.
+1. Upgrade the safety layer with speed-dependent stopping distance, time-to-collision, and moving-obstacle tests.
+2. Publish simulated time and lap status, then compare controllers over multiple seeds with fixed metrics.
 3. Add a second controller (Stanley or MPC) and compare lap time, collisions, cross-track error, and latency.
 4. Add AMCL and a localization pipeline after the odometry baseline stays clean.
-5. Add an animated demo and an architecture diagram.
-6. Set the maintainer metadata, make the first Git commit, and push a clean baseline.
-7. Propose the collision publisher upstream to F1TENTH, then open a small Nav2 or F1TENTH issue and PR from a bug found while building this stack.
+5. Add a short demo video and a CI workflow.
+6. Propose the collision and clean-shutdown patches upstream, then open a small Nav2 or F1TENTH issue and PR.
+7. Keep the repository active with issues, pull requests, and additional benchmarks.

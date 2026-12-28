@@ -17,6 +17,7 @@ from nav_msgs.msg import Odometry, Path
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from std_msgs.msg import Float32
 
 WHEELBASE = 0.33
 
@@ -41,6 +42,9 @@ class PurePursuitNode(Node):
         self.declare_parameter('stop_after_laps', 1)
         self.declare_parameter('lap_arming_fraction', 0.5)
         self.declare_parameter('lap_radius', 0.5)
+        self.declare_parameter('safety_topic', '/safety/speed_limit')
+        self.declare_parameter('require_safety', False)
+        self.declare_parameter('safety_timeout', 0.5)
 
         self.odom_topic = self.get_parameter('odom_topic').value
         self.drive_topic = self.get_parameter('drive_topic').value
@@ -54,6 +58,9 @@ class PurePursuitNode(Node):
         self.stop_after_laps = int(self.get_parameter('stop_after_laps').value)
         self.lap_arming_fraction = float(self.get_parameter('lap_arming_fraction').value)
         self.lap_radius = float(self.get_parameter('lap_radius').value)
+        self.safety_topic = self.get_parameter('safety_topic').value
+        self.require_safety = bool(self.get_parameter('require_safety').value)
+        self.safety_timeout = float(self.get_parameter('safety_timeout').value)
 
         path_file = self.get_parameter('path_file').value
         if not path_file:
@@ -82,11 +89,16 @@ class PurePursuitNode(Node):
         self.lap_armed = False
         self.finished = False
         self.run_started_at = None
+        self.safety_limit = None
+        self.safety_received_at = None
 
         self.drive_pub = self.create_publisher(AckermannDriveStamped, self.drive_topic, 10)
         self.path_pub = self.create_publisher(Path, self.path_topic, 10)
         self.odom_sub = self.create_subscription(
             Odometry, self.odom_topic, self._odom_callback, 10
+        )
+        self.safety_sub = self.create_subscription(
+            Float32, self.safety_topic, self._safety_callback, 10
         )
 
         self.create_timer(1.0 / self.control_rate, self._control_loop)
@@ -124,6 +136,19 @@ class PurePursuitNode(Node):
             1.0 - 2.0 * (quat.y * quat.y + quat.z * quat.z),
         )
         self.speed = float(msg.twist.twist.linear.x)
+
+    def _safety_callback(self, msg):
+        if math.isfinite(msg.data) and msg.data >= 0.0:
+            self.safety_limit = float(msg.data)
+            self.safety_received_at = self.get_clock().now()
+
+    def _apply_safety_limit(self, desired_speed):
+        if self.safety_received_at is None:
+            return 0.0 if self.require_safety else desired_speed
+        age = (self.get_clock().now() - self.safety_received_at).nanoseconds / 1e9
+        if age > self.safety_timeout:
+            return 0.0 if self.require_safety else desired_speed
+        return min(desired_speed, float(self.safety_limit))
 
     def _publish_path(self):
         path = Path()
@@ -188,6 +213,7 @@ class PurePursuitNode(Node):
             self.pose, self.yaw, target, WHEELBASE, self.steering_limit
         )
         speed = min(self.speed_profile[self.index] * self.speed_scale, self.max_speed)
+        speed = self._apply_safety_limit(speed)
         self._publish_drive(speed, steering)
 
     @staticmethod
