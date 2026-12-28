@@ -39,30 +39,49 @@ The RViz process logs a GLSL shader warning on this machine (`active samplers wi
 
 ## LiDAR safety layer
 
-The optional safety node reads `/scan`, keeps only the forward sector within ±12 degrees, and publishes a speed limit on `/safety/speed_limit`. The controller treats that value as a cap on its requested speed.
+The optional safety node reads `/scan` and `/ego_racecar/odom`. It keeps the forward sector within ±12 degrees and computes a speed cap from the current speed. The controller treats that cap as its maximum requested speed. If the safety node is enabled and its messages disappear for more than 0.50 s, the controller commands zero speed.
+
+The node computes:
+
+```text
+stopping_distance = max(min_stop_distance,
+                        v^2 / (2 * max_deceleration) + v * reaction_time + stop_margin)
+TTC = clearance / max(v, 0.001)
+```
+
+It stops when the clearance is below the stopping distance or when TTC is below `ttc_stop`. It slows when the clearance is below `stopping_distance + slow_gap`, or when TTC is below `ttc_slow`. The speed limit blends between those conditions.
 
 | Safety setting | Default |
 |---|---:|
 | Forward half-angle | ±12° |
-| Slow below | 1.50 m |
-| Stop below | 0.60 m |
-| Minimum speed in slow zone | 0.40 m/s |
+| Maximum deceleration used for stopping distance | 9.51 m/s² |
+| Reaction time | 0.05 s |
+| Stop margin | 0.00 m |
+| Minimum stop distance | 0.60 m |
+| Slow-zone gap | 0.60 m |
+| TTC stop threshold | 0.15 s |
+| TTC slow threshold | 0.40 s |
+| Minimum speed | 0.40 m/s |
 | Maximum speed | 4.00 m/s |
 | Scan timeout | 0.25 s |
+| Odometry timeout | 0.25 s |
 | Safety message timeout in controller | 0.50 s |
 
-The limit curve is zero below the stop distance, rises linearly from 0.40 to 4.00 m/s between 0.60 m and 1.50 m, and stays at 4.00 m/s above 1.50 m. If the safety node is enabled and its messages disappear for more than 0.5 s, the controller commands zero speed.
+The node publishes `/safety/speed_limit`, `/safety/front_clearance`, `/safety/stop_distance`, and `/safety/time_to_collision`. The last two make the speed-dependent logic observable.
 
-The safety node logs transitions into STOP and occasional SLOW entries. A deliberate STOP appears in the log as `Safety STOP: obstacle at ...`.
+The earlier version used fixed thresholds of 1.50 m for slowing and 0.60 m for stopping. Its results are preserved as a useful ablation in `results/safety_fixed_clean_analysis/` and `results/safety_fixed_obstacle_analysis/`.
 
 ### Clean-lap trade-off
 
-| Run | Lap time | Collisions | Safety interventions | Min front clearance | Min speed limit |
-|---|---:|---:|---:|---:|---:|
-| Baseline, safety off | 116.5 s | 0 | 0 | n/a | n/a |
-| Safety on, clean track | 117.1 s | 0 | 394 samples (6.4%) | 1.13 m | 2.52 m/s |
+| Run | Lap time | Collisions | Safety interventions | Min front clearance | Min speed limit | Min TTC |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline, safety off | 116.5 s | 0 | 0 | n/a | n/a | n/a |
+| Fixed thresholds | 117.1 s | 0 | 394 samples (6.4%) | 1.13 m | 2.52 m/s | n/a |
+| Adaptive stopping distance and TTC | 117.0 s | 0 | 216 samples (3.5%) | 1.14 m | 2.63 m/s | 0.34 s |
 
-Safety cost about **0.6 s (0.5%)** on the clean lap. It did not issue any STOP commands because the track walls never came within the 0.60 m stop distance.
+The adaptive version costs about **0.5 s (0.4%)** against the 116.5 s baseline. Compared with the fixed version, it cut safety interventions by about 45% while recovering about 0.12 s of lap time. The stopping-distance floor was 0.60 m and the speed-dependent part reached 1.04 m at maximum speed.
+
+It did not issue a STOP on the clean lap. The minimum front clearance was 1.14 m and the minimum TTC was 0.34 s.
 
 ### Static obstacle test
 
@@ -74,19 +93,26 @@ Run:
 bash scripts/run_safety_obstacle.sh
 ```
 
-The car slowed in the warning zone, logged `Safety STOP: obstacle at 0.59 m`, and stopped before the obstacle.
+The car slowed in the warning zone and then logged:
+
+```text
+Safety STOP: clearance 0.58 m, stop 0.60 m, TTC 0.41 s
+```
+
+It stopped before the obstacle.
 
 | Obstacle test metric | Result |
 |---|---:|
 | First stop time | 29.6 s |
 | Collision | no |
-| Minimum front clearance | 0.49 m |
+| Minimum front clearance | 0.48 m |
+| Minimum TTC | 0.31 s |
 | Minimum speed limit | 0.0 m/s |
-| Stop duration recorded | 9.2 s |
+| Stop duration recorded | 6.7 s |
 
 ![Safety stop before static obstacle](results/safety_obstacle_analysis/trajectory.png)
 
-This is a deliberately simple safety layer. It uses a forward cone and fixed distances. It does not predict moving obstacles, estimate time to collision, or guarantee a minimum stopping distance at every speed.
+This is an engineering safety layer, not a formal safety case. It uses a forward cone and the current speed. It does not predict moving obstacles. It also does not have lane semantics, so a wall inside the forward cone can still cause unnecessary slowing. A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated the corridor.
 
 ## Project layout
 
@@ -127,8 +153,10 @@ f1tenth-autonomy/
     │   ├── trajectory.png
     │   ├── rviz_live_view.png
     │   └── odom.csv                      # ignored generated data
-    ├── safety_clean_analysis/            # clean lap with safety enabled
-    └── safety_obstacle_analysis/         # static obstacle stop test
+    ├── safety_fixed_clean_analysis/      # fixed-threshold safety ablation
+    ├── safety_fixed_obstacle_analysis/
+    ├── safety_clean_analysis/            # adaptive safety clean lap
+    └── safety_obstacle_analysis/         # adaptive static obstacle test
 ```
 
 ## What changed from the original project
@@ -156,6 +184,7 @@ flowchart LR
     SAFETY -->|/safety/speed_limit| CTRL
     SAFETY -->|/safety/front_clearance| BAG
     SAFETY -->|/safety/speed_limit| BAG
+    SAFETY -->|/safety/stop_distance, /safety/time_to_collision| BAG
     CTRL -->|/drive| BRIDGE
     CTRL -->|/tracked_path| RVIZ[RViz / analysis]
     BAG --> ANALYZE[analyze_bag.py]
@@ -177,6 +206,8 @@ The upstream bridge uses a mixed namespace convention. This project follows it e
 | `/tracked_path` | `nav_msgs/msg/Path` | controller output |
 | `/safety/speed_limit` | `std_msgs/msg/Float32` | safety node output, controller input |
 | `/safety/front_clearance` | `std_msgs/msg/Float32` | safety node output, recorded for analysis |
+| `/safety/stop_distance` | `std_msgs/msg/Float32` | speed-dependent stopping distance |
+| `/safety/time_to_collision` | `std_msgs/msg/Float32` | current clearance divided by current speed |
 | `/tf` | TF2 | `map` to `ego_racecar/base_link` and `ego_racecar/laser` |
 
 The important detail is that `/scan` and `/drive` are global topics. Odometry and the collision flag are prefixed by `ego_namespace`.
@@ -245,7 +276,7 @@ ros2 bag record -o results/baseline_bag --topics /ego_racecar/odom /ego_racecar/
 For a safety run, also record the safety topics:
 
 ```bash
-ros2 bag record -o results/safety_bag --topics /ego_racecar/odom /ego_racecar/collision /safety/speed_limit /safety/front_clearance
+ros2 bag record -o results/safety_bag --topics /ego_racecar/odom /ego_racecar/collision /safety/speed_limit /safety/front_clearance /safety/stop_distance /safety/time_to_collision
 ```
 
 After the run, analyze the bag:
@@ -278,19 +309,19 @@ colcon test --packages-select my_racing_controller
 colcon test-result --verbose
 ```
 
-The package test suite currently reports **9 passed, 1 skipped**. The skipped test is the default copyright template test. The implemented checks cover raceline length, map/raceline consistency, steering direction, safety mapping, lint, and docstring style.
+The package test suite currently reports **13 passed, 1 skipped**. The skipped test is the default copyright template test. The implemented checks cover raceline length, map/raceline consistency, steering direction, front-sector selection, stopping distance, TTC mapping, lint, and docstring style.
 
 ## Current limitations
 
 - Localization is not yet tested. The baseline uses simulator odometry.
-- The safety layer uses a fixed forward cone and fixed distances. It does not yet predict moving obstacles or compute a speed-dependent stopping distance.
+- The adaptive safety layer uses a forward cone and current speed. It does not predict moving obstacles, and a wall inside the forward cone can still cause unnecessary slowing.
 - There is one controller and no multi-seed comparison yet.
 - There is no recorded demo video or CI workflow yet.
 - The original custom stack in `ros2_ws` is an archive and should stay out of the active path.
 
 ## Next milestones
 
-1. Upgrade the safety layer with speed-dependent stopping distance, time-to-collision, and moving obstacles.
+1. Add moving-obstacle tests and a lane-aware safety corridor.
 2. Publish simulated time and lap status, then benchmark Pure Pursuit vs Stanley vs an MPC/MPPI controller.
 3. Add AMCL and a localization pipeline after the odometry baseline remains clean.
 4. Add a short demo video and a CI workflow.

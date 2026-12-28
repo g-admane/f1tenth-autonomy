@@ -85,12 +85,14 @@ There was no Git metadata, top-level README, license, analysis script, or test f
 ### LiDAR safety layer
 
 - Added `safety_node` and pure `safety_logic` functions.
-- The node reads `/scan`, evaluates a ±12 degree forward sector, and publishes `/safety/speed_limit` and `/safety/front_clearance`.
-- Default thresholds are 1.50 m for slowing and 0.60 m for stopping, with a 0.40 to 4.00 m/s speed limit range.
+- The node reads `/scan` and `/ego_racecar/odom`, evaluates a ±12 degree forward sector, and computes a stopping distance and time to collision from the current speed.
+- Defaults: maximum deceleration 9.51 m/s², reaction time 0.05 s, minimum stop distance 0.60 m, slow-zone gap 0.60 m, TTC stop threshold 0.15 s, TTC slow threshold 0.40 s, speed range 0.40 to 4.00 m/s.
+- The node publishes `/safety/speed_limit`, `/safety/front_clearance`, `/safety/stop_distance`, and `/safety/time_to_collision`.
 - The controller caps its requested speed and can require fresh safety messages, stopping if they disappear.
+- The earlier fixed-threshold version (1.50 m slow, 0.60 m stop) is preserved as an ablation.
 - Added `run_safety.sh`, `run_safety_viz.sh`, and the static-obstacle test scripts.
 - Added an obstacle test map and its generation script. The map is derived from the GPL Nürburgring map.
-- Extended `analyze_bag.py` to report safety interventions, stops, and front clearance.
+- Extended `analyze_bag.py` to report safety interventions, stops, front clearance, TTC, and stopping-distance range.
 
 ### Bridge patch
 
@@ -156,23 +158,26 @@ The recorded trajectory is at `results/baseline_analysis/trajectory.png`. The JS
 
 ### LiDAR safety results
 
-Two safety runs were recorded. The clean-lap run compared the safety node against the baseline. The obstacle run used a test map with a 0.8 m obstacle at the 100 m point of the raceline.
+Four safety runs were recorded: fixed and adaptive policies, each on the clean track and on the static-obstacle test map. The obstacle is a 0.8 m square at the 100 m point of the raceline.
 
-| Run | Lap time | Collisions | Safety interventions | Min front clearance | Min speed limit |
-|---|---:|---:|---:|---:|---:|
-| Baseline, safety off | 116.5 s | 0 | 0 | n/a | n/a |
-| Safety on, clean track | 117.1 s | 0 | 394 samples (6.4%) | 1.13 m | 2.52 m/s |
-| Safety on, static obstacle | no lap | 0 | 628 samples | 0.49 m | 0.0 m/s |
+| Run | Lap time | Collisions | Safety interventions | Min front clearance | Min speed limit | Min TTC |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline, safety off | 116.5 s | 0 | 0 | n/a | n/a | n/a |
+| Fixed thresholds, clean | 117.1 s | 0 | 394 samples (6.4%) | 1.13 m | 2.52 m/s | n/a |
+| Adaptive, clean | 117.0 s | 0 | 216 samples (3.5%) | 1.14 m | 2.63 m/s | 0.34 s |
+| Fixed thresholds, obstacle | no lap | 0 | 628 samples | 0.49 m | 0.0 m/s | n/a |
+| Adaptive, obstacle | no lap | 0 | 428 samples | 0.48 m | 0.0 m/s | 0.31 s |
 
-The clean safety lap finished 0.6 s (0.5%) slower than the baseline. It did not issue a STOP. The obstacle test stopped at 29.6 s and stayed stopped; it did not complete the lap, as expected.
+The adaptive clean lap cost about 0.5 s (0.4%) against the baseline, but cut safety interventions by about 45% compared with the fixed version and recovered 0.12 s. Its stopping-distance floor was 0.60 m and its speed-dependent maximum was 1.04 m at full speed.
 
-Safety outputs are in `results/safety_clean_analysis/` and `results/safety_obstacle_analysis/`.
+The adaptive obstacle test stopped at 29.6 s. It did not complete the lap because the obstacle is static and remains in the path. Safety outputs are in `results/safety_clean_analysis/`, `results/safety_obstacle_analysis/`, and the corresponding `safety_fixed_*` directories.
 
 ### What the safety layer does not prove
 
 - It does not prove collision avoidance under sensor noise, latency, or moving obstacles.
-- It uses a fixed forward cone and fixed distances, so it is not a complete safety case.
-- It does not compute a speed-dependent stopping distance or time to collision yet.
+- It uses a forward cone, so a wall inside the cone can still cause unnecessary slowing.
+- It uses a simple kinematic stopping-distance model and TTC, not a formal safety case.
+- A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated the corridor.
 
 ## Current test status
 
@@ -183,12 +188,12 @@ colcon test --packages-select my_racing_controller
 colcon test-result --verbose
 ```
 
-The package test suite reports **9 passed, 1 skipped**. The skipped test is the default `ament_copyright` template test, which is skipped because the package does not yet have per-file copyright headers. The implemented tests cover:
+The package test suite reports **13 passed, 1 skipped**. The skipped test is the default `ament_copyright` template test, which is skipped because the package does not yet have per-file copyright headers. The implemented tests cover:
 
 - raceline shape and length;
 - map/free-space consistency for all raceline points;
 - steering direction for straight, left, and right targets;
-- front-sector selection and speed-limit mapping for the safety layer;
+- front-sector selection, stopping distance, and TTC mapping for the safety layer;
 - flake8 lint;
 - PEP 257 docstring checks.
 
@@ -199,11 +204,11 @@ The package test suite reports **9 passed, 1 skipped**. The skipped test is the 
 - `run_baseline.sh` currently assumes a prebuilt workspace. A fresh clone needs one `colcon build` first.
 - The bridge's upstream parameter declarations produce deprecation warnings on ROS 2 Jazzy. This is a good future upstream cleanup.
 - The custom stack under `ros2_ws` is still an architecturally inconsistent archive. Keep it out of the active path until it is rebuilt or removed.
-- The safety layer uses fixed thresholds and a forward cone. It is not a substitute for a speed-dependent safety case or dynamic-obstacle handling.
+- The adaptive safety layer uses a forward cone and current speed. It still has no moving-obstacle prediction or lane-aware filtering.
 
 ## Recommended next steps
 
-1. Upgrade the safety layer with speed-dependent stopping distance, time-to-collision, and moving-obstacle tests.
+1. Add moving-obstacle tests and a lane-aware safety corridor.
 2. Publish simulated time and lap status, then compare controllers over multiple seeds with fixed metrics.
 3. Add a second controller (Stanley or MPC) and compare lap time, collisions, cross-track error, and latency.
 4. Add AMCL and a localization pipeline after the odometry baseline stays clean.

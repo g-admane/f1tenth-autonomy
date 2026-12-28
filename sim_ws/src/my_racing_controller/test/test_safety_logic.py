@@ -2,12 +2,13 @@
 
 import math
 
-from my_racing_controller.safety_logic import front_clearance, speed_limit
-import numpy as np
+from my_racing_controller.safety_logic import (
+    front_clearance, speed_limit, stopping_distance, time_to_collision
+)
 
 
 def test_front_clearance_uses_forward_sector_only():
-    ranges = np.full(11, 10.0)
+    ranges = [10.0] * 11
     ranges[5] = 0.65
     ranges[10] = 0.2
     angle_min = -math.radians(30.0)
@@ -19,7 +20,7 @@ def test_front_clearance_uses_forward_sector_only():
 
 
 def test_front_clearance_ignores_side_beams():
-    ranges = np.full(11, 8.0)
+    ranges = [8.0] * 11
     ranges[0] = 0.1
     angle_min = -math.radians(30.0)
     increment = math.radians(6.0)
@@ -33,8 +34,48 @@ def test_front_clearance_handles_empty_scan():
     assert front_clearance([], 0.0, 1.0, 0.2) == float('inf')
 
 
-def test_speed_limit_curve():
-    assert speed_limit(0.5, 0.6, 1.5, 0.4, 4.0) == 0.0
-    assert speed_limit(1.0, 0.6, 1.5, 0.4, 4.0) == 2.0
-    assert speed_limit(1.5, 0.6, 1.5, 0.4, 4.0) == 4.0
-    assert speed_limit(5.0, 0.6, 1.5, 0.4, 4.0) == 4.0
+def test_stopping_distance_uses_speed_and_floor():
+    assert stopping_distance(0.0, 9.51, 0.05, 0.0, 0.6) == 0.6
+    assert math.isclose(
+        stopping_distance(4.0, 9.51, 0.05, 0.0, 0.6),
+        1.0412,
+        rel_tol=1e-3,
+    )
+
+
+def test_time_to_collision_handles_stationary_case():
+    assert time_to_collision(2.0, 4.0) == 0.5
+    assert time_to_collision(float('inf'), 4.0) == float('inf')
+    assert time_to_collision(2.0, 0.0) == float('inf')
+
+
+def test_speed_limit_clear_and_stop_cases():
+    limit, stop_distance, ttc = speed_limit(
+        2.0, 4.0, 9.51, 0.05, 0.0, 0.6, 0.6, 0.15, 0.4, 0.4, 4.0
+    )
+    assert limit == 4.0
+    assert math.isclose(stop_distance, 1.0412, rel_tol=1e-3)
+    assert math.isclose(ttc, 0.5)
+
+    limit, _, _ = speed_limit(
+        0.5, 4.0, 9.51, 0.05, 0.0, 0.6, 0.6, 0.15, 0.4, 0.4, 4.0
+    )
+    assert limit == 0.0
+
+
+def test_speed_limit_uses_the_ttc_branch():
+    limit, stop_distance, ttc = speed_limit(
+        1.0, 4.0, 100.0, 0.0, 0.0, 0.1, 0.5, 0.15, 0.4, 0.4, 4.0
+    )
+    assert math.isclose(stop_distance, 0.1)
+    assert math.isclose(ttc, 0.25)
+    assert math.isclose(limit, 1.84)
+
+
+def test_speed_limit_uses_the_distance_branch():
+    limit, stop_distance, ttc = speed_limit(
+        1.2, 4.0, 9.51, 0.05, 0.0, 0.6, 0.6, 0.15, 0.4, 0.4, 4.0
+    )
+    assert math.isclose(stop_distance, 1.0412, rel_tol=1e-3)
+    assert math.isclose(ttc, 0.3)
+    assert math.isclose(limit, 1.35, rel_tol=2e-2)

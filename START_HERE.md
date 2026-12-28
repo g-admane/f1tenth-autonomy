@@ -351,7 +351,7 @@ The default launch starts only the bridge and controller and is headless. There 
 
 ### Added a LiDAR safety layer
 
-The optional `safety_node` reads `/scan`, checks a ±12 degree forward cone, and publishes a speed limit. It starts slowing when the nearest forward return is below 1.50 m and commands zero speed below 0.60 m. The controller caps its requested speed with that limit.
+The optional `safety_node` reads `/scan` and `/ego_racecar/odom`, checks a ±12 degree forward cone, and publishes a speed limit. It uses the current speed to compute a stopping distance and time to collision, then slows or stops based on those values. The controller caps its requested speed with that limit.
 
 The safety node is enabled with `use_safety:=true`. The `run_safety.sh` script turns it on. The controller is configured to require safety messages in that mode, so if the safety node disappears it commands zero speed.
 
@@ -651,17 +651,20 @@ The safety layer is a separate node so the controller does not have to know how 
 
 At 50 Hz, it:
 
-1. Reads the latest `/scan`.
+1. Reads the latest `/scan` and `/ego_racecar/odom`.
 2. Keeps beams within ±12 degrees of the car's forward direction.
 3. Takes the smallest valid range in that sector.
-4. Maps that range to a speed limit.
-5. Publishes `/safety/speed_limit` and `/safety/front_clearance`.
+4. Computes a stopping distance from the current speed and a time to collision.
+5. Maps those values to a speed limit.
+6. Publishes `/safety/speed_limit`, `/safety/front_clearance`, `/safety/stop_distance`, and `/safety/time_to_collision`.
 
-The speed limit is zero below 0.60 m. Between 0.60 m and 1.50 m it rises from 0.40 m/s to 4.00 m/s. Above 1.50 m it stays at 4.00 m/s. The controller takes the minimum of its normal speed and this limit.
+The stopping distance is `max(min_stop, v^2 / (2 a) + v t_react + margin)`. The minimum stop distance is 0.60 m. The maximum deceleration used is 9.51 m/s², the reaction time is 0.05 s, and the stopping distance reached about 1.04 m at 4 m/s. TTC is clearance divided by current speed. The node stops if clearance is below the stopping distance or TTC is below 0.15 s. It slows if clearance is within the stop distance plus 0.60 m, or TTC is below 0.40 s.
 
-On a clean lap the car does not stop because the closest forward wall stays beyond the 0.60 m stop distance. It does slow slightly in tight sections. The measured cost was 0.6 seconds on a 116.5 second lap.
+The controller takes the minimum of its normal speed and this limit.
 
-The obstacle test uses a second map with a 0.8 m black square at the 100 m point on the raceline. The car slows, logs `Safety STOP: obstacle at 0.59 m`, and stops. In the recorded run it stopped at 29.6 seconds with 0.49 m minimum front clearance and no collision.
+On a clean lap the car does not stop. It still slows in tight sections because the forward cone sometimes sees walls. The measured adaptive safety cost was about 0.5 seconds on a 116.5 second lap. It used 216 safety interventions, compared with 394 for the earlier fixed-threshold version.
+
+The obstacle test uses a second map with a 0.8 m black square at the 100 m point on the raceline. The car slows, logs `Safety STOP: clearance 0.58 m, stop 0.60 m, TTC 0.41 s`, and stops. In the recorded run it stopped at 29.6 seconds with 0.48 m minimum front clearance and no collision.
 
 Run the safety layer yourself with:
 
@@ -681,7 +684,7 @@ Or run the obstacle test:
 bash scripts/run_safety_obstacle.sh
 ```
 
-This is a first safety layer. It uses fixed distances and a forward cone. It does not estimate time to collision, predict a moving obstacle's path, or guarantee a minimum stopping distance at every speed.
+This is an engineering safety layer. It uses a forward cone and current speed. It does not predict a moving obstacle's path. A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated it.
 
 ---
 
@@ -705,9 +708,9 @@ Cross-track error is the distance between the car and the nearest point on the r
 
 The lap time is a wall-clock measurement from the bag timestamps. The simulator runs close to real time on this machine.
 
-The safety-enabled clean lap was 117.1 s. It had no collisions, 394 speed-limit interventions (6.4% of recorded post-start samples), a minimum front clearance of 1.13 m, and a minimum speed limit of 2.52 m/s. It did not stop. The safety layer cost about 0.6 s, or 0.5%, on this lap.
+The adaptive safety clean lap was 117.0 s. It had no collisions, 216 speed-limit interventions (3.5% of recorded post-start samples), a minimum front clearance of 1.14 m, a minimum TTC of 0.34 s, and a minimum speed limit of 2.63 m/s. It did not stop. The safety layer cost about 0.5 s, or 0.4%, on this lap. The earlier fixed-threshold version used 394 interventions and cost 0.6 s.
 
-The obstacle test stopped at 29.6 s, 0.49 m from the obstacle, with no collision. It did not finish the lap because the obstacle remains in the car's path.
+The obstacle test stopped at 29.6 s, 0.48 m from the obstacle, with no collision. It did not finish the lap because the obstacle remains in the car's path.
 
 ---
 
@@ -726,12 +729,12 @@ It does not:
 - run on a physical car;
 - have a video/GIF yet.
 
-The safety layer is now present, but it is intentionally simple. It uses fixed distances and a forward cone. It does not yet model stopping distance as a function of speed or predict moving obstacles.
+The safety layer is now adaptive, but it still uses a forward cone. It does not predict moving obstacles or know the lane boundaries.
 
 The next technical milestones are:
 
-1. Upgrade the safety layer with speed-dependent stopping distance and time-to-collision.
-2. Test moving obstacles and recovery behavior.
+1. Test moving obstacles and recovery behavior.
+2. Add a lane-aware safety corridor.
 3. Add Stanley and MPC/MPPI controllers.
 4. Add AMCL and a localization pipeline.
 5. Add multiple seeds and a full benchmark table.
@@ -948,10 +951,11 @@ For now, we are intentionally slowing down. The sequence is:
 3. Understand the output and the topic flow.
 4. Watch it live in RViz. Done.
 5. Add the safety layer. Done.
-6. Upgrade the safety layer.
-7. Add localization.
-8. Compare controllers.
-9. Then return to GitHub maintenance and profile polish.
+6. Upgrade the safety layer to speed-dependent braking and TTC. Done.
+7. Test moving obstacles.
+8. Add localization.
+9. Compare controllers.
+10. Then return to GitHub maintenance and profile polish.
 
 ---
 
@@ -1033,6 +1037,8 @@ results/baseline_analysis/trajectory.png       current result image
 | `/tracked_path` | `nav_msgs/msg/Path` | controller output |
 | `/safety/speed_limit` | `std_msgs/msg/Float32` | safety node output, controller input |
 | `/safety/front_clearance` | `std_msgs/msg/Float32` | safety node output |
+| `/safety/stop_distance` | `std_msgs/msg/Float32` | speed-dependent stopping distance |
+| `/safety/time_to_collision` | `std_msgs/msg/Float32` | clearance divided by current speed |
 
 ---
 

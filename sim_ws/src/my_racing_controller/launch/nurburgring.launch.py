@@ -2,7 +2,8 @@
 F1TENTH + Nürburgring baseline launch.
 
 Starts the upstream gym bridge with the packaged Nürburgring map and a Pure
-Pursuit controller. Optional arguments add the LiDAR safety node and/or RViz.
+Pursuit controller. Optional arguments add the adaptive LiDAR safety node
+and/or RViz.
 """
 
 import csv
@@ -90,12 +91,19 @@ def generate_launch_description():
         parameters=[
             {
                 'scan_topic': '/scan',
+                'odom_topic': '/ego_racecar/odom',
                 'front_half_angle_deg': 12.0,
-                'stop_distance': 0.6,
-                'slow_distance': 1.5,
+                'max_deceleration': 9.51,
+                'reaction_time': 0.05,
+                'stop_margin': 0.0,
+                'min_stop_distance': 0.6,
+                'slow_gap': 0.6,
+                'ttc_stop': 0.15,
+                'ttc_slow': 0.4,
                 'min_speed': 0.4,
                 'max_speed': 4.0,
                 'scan_timeout': 0.25,
+                'odom_timeout': 0.25,
             }
         ],
         condition=safety_condition,
