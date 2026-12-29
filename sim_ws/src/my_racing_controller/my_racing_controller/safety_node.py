@@ -328,7 +328,7 @@ def main(args=None):
     node = SafetyNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, RuntimeError):
         pass
     finally:
         try:

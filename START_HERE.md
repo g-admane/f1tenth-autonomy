@@ -688,7 +688,11 @@ Or run the obstacle test:
 bash scripts/run_safety_obstacle.sh
 ```
 
-This is a map-referenced safety layer. It assumes an accurate prior map and accurate localization. An obstacle that is already in the prior map is treated as known geometry, so lane semantics is still future work. Moving obstacles are not tested yet. A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated it; the map prior proved more reliable.
+This is a map-referenced safety layer. It assumes an accurate prior map and accurate localization. An obstacle that is already in the prior map is treated as known geometry, so lane semantics is still future work.
+
+A second F1TENTH agent now tests a moving opponent. The opponent follows the same raceline at 30% speed, starting at the 40 m point. The map filter sees it as an unmapped moving object. The ego catches it at 25.1 seconds, slows from 4.0 m/s to about 2.2 m/s, and follows at a minimum center distance of 1.09 m with no collision. It does not STOP because the opponent keeps moving; the static-obstacle test is the stop test. The opponent is the red odometry arrow in RViz.
+
+The moving-opponent test is cooperative: the opponent follows the raceline at a lower speed and never brakes or cuts in. A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated it; the map prior proved more reliable.
 
 ---
 
@@ -716,6 +720,8 @@ The map-aware safety clean lap was 116.5 s. It had no collisions, zero safety in
 
 The map-aware obstacle test stopped at 29.4 s, 0.48 m from the obstacle, with no collision. It did not finish the lap because the obstacle remains in the car's path.
 
+The moving-opponent test ran for 62.1 s. The ego caught the opponent at 25.1 s, slowed from 4.0 to about 2.2 m/s, and kept a minimum center distance of 1.09 m and a minimum front clearance of 0.80 m. It had no collision. It did not complete a lap because it stayed behind the opponent. This is a following result, not a moving-object stop.
+
 ---
 
 ## 11. What this baseline does not do yet
@@ -726,18 +732,18 @@ It does not:
 - use AMCL;
 - use Nav2;
 - use a map server for localization (the optional RViz view uses it for display only);
-- handle moving obstacles;
+- handle non-cooperative moving obstacles (braking or cut-in);
 - drive at the raceline's full speed;
 - compare multiple controllers;
 - test multiple random seeds;
 - run on a physical car;
 - have a video/GIF yet.
 
-The safety layer is now map-aware, but it assumes an accurate prior map and accurate localization. It does not yet test moving obstacles or handle an obstacle that is already in the prior map.
+The safety layer is now map-aware and has a cooperative moving-opponent test. It assumes an accurate prior map and accurate localization. It does not yet test a braking or cut-in opponent, or handle an obstacle that is already in the prior map.
 
 The next technical milestones are:
 
-1. Test a moving obstacle using a second agent.
+1. Add a non-cooperative moving obstacle: braking and cut-in.
 2. Evaluate the map filter under localization error.
 3. Add Stanley and MPC/MPPI controllers.
 4. Add AMCL and a localization pipeline.
@@ -957,10 +963,11 @@ For now, we are intentionally slowing down. The sequence is:
 5. Add the safety layer. Done.
 6. Upgrade the safety layer to speed-dependent braking and TTC. Done.
 7. Add map-prior wall filtering and show the ablation. Done.
-8. Test moving obstacles.
-9. Add localization.
-10. Compare controllers.
-11. Then return to GitHub maintenance and profile polish.
+8. Add a cooperative moving-opponent test. Done.
+9. Add a braking or cut-in opponent.
+10. Add localization.
+11. Compare controllers.
+12. Then return to GitHub maintenance and profile polish.
 
 ---
 
@@ -989,6 +996,10 @@ bash scripts/run_safety_front_cone_viz.sh
 
 # Static obstacle test
 bash scripts/run_safety_obstacle.sh
+
+# Moving opponent test
+bash scripts/run_safety_moving_obstacle.sh
+bash scripts/run_safety_moving_obstacle_viz.sh
 ```
 
 ### Stop it
@@ -1030,6 +1041,8 @@ scripts/run_safety_viz.sh                      start safety with live RViz
 scripts/run_safety_front_cone.sh               front-cone ablation
 scripts/run_safety_front_cone_viz.sh           front-cone ablation with RViz
 scripts/run_safety_obstacle.sh                 static obstacle stop test
+scripts/run_safety_moving_obstacle.sh           cooperative moving opponent test
+scripts/run_safety_moving_obstacle_viz.sh       moving opponent test with RViz
 scripts/analyze_bag.py                         measure a recorded run
 scripts/plot_trajectory.py                     draw the path
 sim_ws/src/my_racing_controller/               controller, launch, tests, map, raceline

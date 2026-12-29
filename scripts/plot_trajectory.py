@@ -20,6 +20,7 @@ def main():
     parser.add_argument('--map-png', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--title', default='F1TENTH Nürburgring baseline')
+    parser.add_argument('--opponent-csv', default='')
     args = parser.parse_args()
 
     odom = np.loadtxt(args.odom_csv, delimiter=',', skiprows=1)
@@ -43,7 +44,13 @@ def main():
     fig, ax = plt.subplots(figsize=(10, 10), dpi=150)
     ax.imshow(image, cmap='gray', origin='lower', extent=extent, alpha=0.55)
     ax.plot(way[:, 0], way[:, 1], color='tab:blue', linewidth=0.8, label='raceline')
-    ax.plot(odom[:, 1], odom[:, 2], color='tab:red', linewidth=1.2, label='recorded path')
+    ax.plot(odom[:, 1], odom[:, 2], color='tab:red', linewidth=1.2, label='ego')
+    if args.opponent_csv:
+        opponent = np.loadtxt(args.opponent_csv, delimiter=',', skiprows=1)
+        ax.plot(
+            opponent[:, 1], opponent[:, 2], color='tab:orange',
+            linewidth=1.2, label='opponent'
+        )
     ax.scatter(way[0, 0], way[0, 1], color='tab:green', s=20, marker='o', label='start')
     ax.set_xlabel('x [m]')
     ax.set_ylabel('y [m]')

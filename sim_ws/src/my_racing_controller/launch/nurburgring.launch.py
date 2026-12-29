@@ -7,6 +7,7 @@ and/or RViz.
 """
 
 import csv
+import math
 import os
 import subprocess
 
@@ -27,12 +28,32 @@ def _start_pose(path_file):
     return float(first['x']), float(first['y']), float(first['psi'])
 
 
+def _pose_at_s(path_file, target_s):
+    with open(path_file, 'r', newline='') as handle:
+        rows = list(csv.DictReader(handle))
+    points = [(float(row['x']), float(row['y'])) for row in rows]
+    distance = 0.0
+    best = float('inf')
+    best_row = rows[0]
+    for index, row in enumerate(rows):
+        if index > 0:
+            distance += math.hypot(
+                points[index][0] - points[index - 1][0],
+                points[index][1] - points[index - 1][1],
+            )
+        if abs(distance - target_s) < best:
+            best = abs(distance - target_s)
+            best_row = row
+    return float(best_row['x']), float(best_row['y']), float(best_row['psi'])
+
+
 def generate_launch_description():
     project_share = get_package_share_directory('my_racing_controller')
     bridge_share = get_package_share_directory('f1tenth_gym_ros')
 
     path_file = os.path.join(project_share, 'config', 'nuerburgring_raceline.csv')
     map_name = os.environ.get('F1TENTH_MAP', 'Nuerburgring_map')
+    use_opponent = os.environ.get('F1TENTH_OPPONENT', '0') == '1'
     map_base = os.path.join(project_share, 'maps', map_name)
     reference_map = os.path.join(project_share, 'maps', 'Nuerburgring_map.yaml')
     bridge_config = os.path.join(bridge_share, 'config', 'sim.yaml')
@@ -50,13 +71,16 @@ def generate_launch_description():
         {
             'map_path': map_base,
             'map_img_ext': '.png',
-            'num_agent': 1,
+            'num_agent': 2 if use_opponent else 1,
             'sx': sx,
             'sy': sy,
             'stheta': stheta,
             'kb_teleop': False,
         }
     )
+    if use_opponent:
+        ox, oy, otheta = _pose_at_s(path_file, 40.0)
+        bridge_params.update({'sx1': ox, 'sy1': oy, 'stheta1': otheta})
 
     bridge = Node(
         package='f1tenth_gym_ros',
@@ -83,6 +107,29 @@ def generate_launch_description():
                 'require_safety': ParameterValue(use_safety, value_type=bool),
             }
         ],
+        output='screen',
+    )
+
+    opponent_controller = Node(
+        package='my_racing_controller',
+        executable='pure_pursuit_node',
+        name='opp_pure_pursuit_node',
+        parameters=[
+            {
+                'path_file': path_file,
+                'odom_topic': '/opp_racecar/odom',
+                'drive_topic': '/opp_drive',
+                'path_topic': '/opp_tracked_path',
+                'speed_scale': 0.30,
+                'max_speed': 2.2,
+                'lookahead_distance': 1.0,
+                'lookahead_speed_gain': 0.10,
+                'stop_after_laps': 1,
+                'require_safety': False,
+                'safety_topic': '/opp_unused_safety',
+            }
+        ],
+        condition=IfCondition('true' if use_opponent else 'false'),
         output='screen',
     )
 
@@ -171,6 +218,7 @@ def generate_launch_description():
         bridge,
         safety_node,
         controller,
+        opponent_controller,
         map_server,
         lifecycle_manager,
         robot_state_publisher,

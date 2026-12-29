@@ -29,3 +29,4 @@ results/*.log
 .vscode/
 .idea/
 .DS_Store
+results/**/opponent_odom.csv

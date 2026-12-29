@@ -128,6 +128,37 @@ Safety STOP: obstacle 0.58 m, raw 0.58 m, stop 0.60 m, TTC 0.42 s
 
 The car did not complete the lap because the obstacle remains in the path. The map-aware obstacle run recorded 308 safety intervention samples, all caused by the actual unmapped obstacle.
 
+### Moving obstacle test
+
+The bridge can run a second F1TENTH agent. The opponent Pure Pursuit starts at the 40 m point, follows the same raceline at 30% speed (max 2.2 m/s), and the ego starts at the normal start. The map filter sees the opponent as an unmapped moving object. The opponent's safety subscription is deliberately pointed at an unused topic so it behaves as the obstacle, not as another safety-enabled car.
+
+Run:
+
+```bash
+bash scripts/run_safety_moving_obstacle.sh
+bash scripts/run_safety_moving_obstacle_viz.sh
+```
+
+In RViz, the opponent is the red odometry arrow. The second car does not have a full robot model loaded.
+
+| Moving obstacle metric | Result |
+|---|---:|
+| Duration | 62.1 s |
+| First safety intervention | 24.6 s |
+| Opponent caught | 25.1 s |
+| Minimum unknown clearance | 0.80 m |
+| Minimum center-to-center distance | 1.09 m |
+| Minimum TTC | 0.33 s |
+| Minimum speed limit | 1.62 m/s |
+| Collision | no |
+| Lap completed | no |
+
+The ego slowed from 4.0 m/s to about 2.2 m/s and followed the opponent. It did not STOP because the opponent kept moving; the static-obstacle test is the stop test. The moving test proves that the map filter detects a moving unmapped car and that the safety law converts that detection into a speed cap.
+
+![Map-aware safety following a moving opponent](results/moving_obstacle_analysis/trajectory.png)
+
+This moving-opponent test is cooperative: the opponent follows the same raceline at a lower speed. A braking opponent, a cut-in opponent, and localization error are not tested yet.
+
 ### Ablation and commands
 
 Run the current map-aware safety layer:
@@ -142,6 +173,13 @@ Run the static-obstacle test:
 ```bash
 bash scripts/run_safety_obstacle.sh
 bash scripts/run_safety_obstacle_viz.sh
+```
+
+Run the moving-opponent test:
+
+```bash
+bash scripts/run_safety_moving_obstacle.sh
+bash scripts/run_safety_moving_obstacle_viz.sh
 ```
 
 Reproduce the front-cone-only ablation:
@@ -173,6 +211,8 @@ f1tenth-autonomy/
 │   ├── run_safety_front_cone_viz.sh
 │   ├── run_safety_obstacle.sh
 │   ├── run_safety_obstacle_viz.sh
+│   ├── run_safety_moving_obstacle.sh
+│   ├── run_safety_moving_obstacle_viz.sh
 │   ├── make_obstacle_map.py
 │   ├── analyze_bag.py
 │   └── plot_trajectory.py
@@ -199,7 +239,8 @@ f1tenth-autonomy/
     ├── safety_adaptive_clean_analysis/   # adaptive front-cone ablation
     ├── safety_adaptive_obstacle_analysis/
     ├── safety_clean_analysis/            # map-aware safety clean lap
-    └── safety_obstacle_analysis/         # map-aware static obstacle test
+    ├── safety_obstacle_analysis/         # map-aware static obstacle test
+    └── moving_obstacle_analysis/         # map-aware moving opponent test
 ```
 
 ## What changed from the original project
@@ -359,14 +400,14 @@ The package test suite currently reports **18 passed, 1 skipped**. The skipped t
 ## Current limitations
 
 - Localization is not yet tested. The baseline uses simulator odometry.
-- The map-aware safety layer assumes an accurate prior map and accurate localization. The baseline uses simulator odometry. An obstacle already present in the prior map is treated as known geometry, and moving obstacles are not tested yet.
+- The map-aware safety layer assumes an accurate prior map and accurate localization. The baseline uses simulator odometry. An obstacle already present in the prior map is treated as known geometry. The moving-opponent test is cooperative; braking and cut-in scenarios are not tested yet.
 - There is one controller and no multi-seed comparison yet.
 - There is no recorded demo video or CI workflow yet.
 - The original custom stack in `ros2_ws` is an archive and should stay out of the active path.
 
 ## Next milestones
 
-1. Add a moving-obstacle test using a second agent, then evaluate the map filter under localization error.
+1. Add a non-cooperative moving obstacle (braking or cut-in) and evaluate the map filter under localization error.
 2. Publish simulated time and lap status, then benchmark Pure Pursuit vs Stanley vs an MPC/MPPI controller.
 3. Add AMCL and a localization pipeline after the odometry baseline remains clean.
 4. Add a short demo video and a CI workflow.

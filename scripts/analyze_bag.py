@@ -42,7 +42,8 @@ def detect_storage_id(bag_dir):
 
 
 def read_bag(bag_dir, odom_topic, collision_topic, speed_limit_topic, clearance_topic,
-             unknown_clearance_topic, stop_distance_topic, ttc_topic):
+             unknown_clearance_topic, stop_distance_topic, ttc_topic,
+             opponent_odom_topic):
     reader = rosbag2_py.SequentialReader()
     reader.open(
         rosbag2_py.StorageOptions(uri=str(bag_dir), storage_id=detect_storage_id(bag_dir)),
@@ -54,6 +55,7 @@ def read_bag(bag_dir, odom_topic, collision_topic, speed_limit_topic, clearance_
     types = {topic.name: topic.type for topic in reader.get_all_topics_and_types()}
 
     odom_topic_type = types.get(odom_topic)
+    opponent_odom_type = types.get(opponent_odom_topic)
     collision_topic_type = types.get(collision_topic)
     speed_limit_topic_type = types.get(speed_limit_topic)
     clearance_topic_type = types.get(clearance_topic)
@@ -61,6 +63,9 @@ def read_bag(bag_dir, odom_topic, collision_topic, speed_limit_topic, clearance_
     stop_distance_topic_type = types.get(stop_distance_topic)
     ttc_topic_type = types.get(ttc_topic)
     odom_cls = get_message(odom_topic_type) if odom_topic_type else Odometry
+    opponent_odom_cls = (
+        get_message(opponent_odom_type) if opponent_odom_type else Odometry
+    )
     collision_cls = get_message(collision_topic_type) if collision_topic_type else Bool
     speed_limit_cls = get_message(speed_limit_topic_type) if speed_limit_topic_type else Float32
     clearance_cls = get_message(clearance_topic_type) if clearance_topic_type else Float32
@@ -73,6 +78,7 @@ def read_bag(bag_dir, odom_topic, collision_topic, speed_limit_topic, clearance_
     ttc_cls = get_message(ttc_topic_type) if ttc_topic_type else Float32
 
     odom_rows = []
+    opponent_rows = []
     collisions = []
     safety_limits = []
     clearances = []
@@ -87,6 +93,18 @@ def read_bag(bag_dir, odom_topic, collision_topic, speed_limit_topic, clearance_
             msg = deserialize_message(data, odom_cls)
             pose = msg.pose.pose
             odom_rows.append(
+                (
+                    t,
+                    pose.position.x,
+                    pose.position.y,
+                    yaw_from_quaternion(pose.orientation),
+                    msg.twist.twist.linear.x,
+                )
+            )
+        elif topic == opponent_odom_topic:
+            msg = deserialize_message(data, opponent_odom_cls)
+            pose = msg.pose.pose
+            opponent_rows.append(
                 (
                     t,
                     pose.position.x,
@@ -115,13 +133,14 @@ def read_bag(bag_dir, odom_topic, collision_topic, speed_limit_topic, clearance_
             ttcs.append((t, float(msg.data)))
 
     return (
-        odom_rows, collisions, safety_limits, clearances, unknown_clearances,
-        stop_distances, ttcs,
+        odom_rows, opponent_rows, collisions, safety_limits, clearances,
+        unknown_clearances, stop_distances, ttcs,
     )
 
 
-def analyze(odom_rows, collisions, safety_limits, clearances, unknown_clearances,
-            stop_distances, ttcs, raceline_path, output_dir, safety_max_speed=4.0):
+def analyze(odom_rows, opponent_rows, collisions, safety_limits, clearances,
+            unknown_clearances, stop_distances, ttcs, raceline_path, output_dir,
+            safety_max_speed=4.0):
     if len(odom_rows) < 2:
         raise ValueError('bag does not contain enough odometry samples')
 
@@ -201,6 +220,22 @@ def analyze(odom_rows, collisions, safety_limits, clearances, unknown_clearances
     finite_unknown = [
         (t, v) for t, v in unknown_clearances_after_motion if np.isfinite(v)
     ]
+    opponent_min_distance = None
+    opponent_min_distance_time = None
+    opponent_mean_distance = None
+    if len(opponent_rows) > 1:
+        opponent = np.asarray(opponent_rows, dtype=float)
+        opponent_x = np.interp(times, opponent[:, 0], opponent[:, 1])
+        opponent_y = np.interp(times, opponent[:, 0], opponent[:, 2])
+        distances = np.hypot(pos[:, 0] - opponent_x, pos[:, 1] - opponent_y)
+        moving = np.arange(len(times)) >= move_idx
+        if np.any(moving):
+            moving_distances = distances[moving]
+            moving_times = times[moving]
+            min_pos = int(np.argmin(moving_distances))
+            opponent_min_distance = float(moving_distances[min_pos])
+            opponent_min_distance_time = float(moving_times[min_pos] - move_time)
+            opponent_mean_distance = float(moving_distances.mean())
 
     metrics = {
         'odom_samples': int(len(odom)),
@@ -256,6 +291,9 @@ def analyze(odom_rows, collisions, safety_limits, clearances, unknown_clearances
         'safety_min_unknown_clearance_m': (
             float(min(v for _, v in finite_unknown)) if finite_unknown else None
         ),
+        'opponent_min_distance_m': opponent_min_distance,
+        'opponent_min_distance_time_s': opponent_min_distance_time,
+        'opponent_mean_distance_m': opponent_mean_distance,
         'safety_min_time_to_collision_s': min_ttc,
         'safety_min_time_to_collision_time_s': (
             float(min_ttc_time - move_time) if min_ttc_time is not None else None
@@ -277,6 +315,12 @@ def analyze(odom_rows, collisions, safety_limits, clearances, unknown_clearances
         writer.writerow(['time_s', 'x', 'y', 'yaw_rad', 'speed_mps'])
         writer.writerows(odom_rows)
 
+    if opponent_rows:
+        with open(output_dir / 'opponent_odom.csv', 'w', newline='') as handle:
+            writer = csv.writer(handle)
+            writer.writerow(['time_s', 'x', 'y', 'yaw_rad', 'speed_mps'])
+            writer.writerows(opponent_rows)
+
     with open(output_dir / 'metrics.json', 'w') as handle:
         json.dump(metrics, handle, indent=2, sort_keys=True)
 
@@ -295,18 +339,21 @@ def main():
     parser.add_argument('--unknown-clearance-topic', default='/safety/unknown_clearance')
     parser.add_argument('--stop-distance-topic', default='/safety/stop_distance')
     parser.add_argument('--ttc-topic', default='/safety/time_to_collision')
+    parser.add_argument('--opponent-odom-topic', default='/opp_racecar/odom')
     parser.add_argument('--safety-max-speed', type=float, default=4.0)
     args = parser.parse_args()
 
-    (odom_rows, collisions, safety_limits, clearances, unknown_clearances,
-     stop_distances, ttcs) = read_bag(
+    (odom_rows, opponent_rows, collisions, safety_limits, clearances,
+     unknown_clearances, stop_distances, ttcs) = read_bag(
         args.bag, args.odom_topic, args.collision_topic,
         args.speed_limit_topic, args.clearance_topic,
         args.unknown_clearance_topic, args.stop_distance_topic, args.ttc_topic,
+        args.opponent_odom_topic,
     )
     metrics = analyze(
-        odom_rows, collisions, safety_limits, clearances, unknown_clearances,
-        stop_distances, ttcs, args.raceline, args.output_dir, args.safety_max_speed,
+        odom_rows, opponent_rows, collisions, safety_limits, clearances,
+        unknown_clearances, stop_distances, ttcs,
+        args.raceline, args.output_dir, args.safety_max_speed,
     )
     print(json.dumps(metrics, indent=2, sort_keys=True))
 
