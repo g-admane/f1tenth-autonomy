@@ -55,8 +55,10 @@ def generate_launch_description():
     map_name = os.environ.get('F1TENTH_MAP', 'Nuerburgring_map')
     use_opponent = os.environ.get('F1TENTH_OPPONENT', '0') == '1'
     opponent_brake_s = float(os.environ.get('F1TENTH_OPPONENT_BRAKE_S', '0.0'))
+    opponent_cutin = os.environ.get('F1TENTH_OPPONENT_CUTIN', '0') == '1'
     map_base = os.path.join(project_share, 'maps', map_name)
     reference_map = os.path.join(project_share, 'maps', 'Nuerburgring_map.yaml')
+    cutin_path_file = os.path.join(project_share, 'config', 'nuerburgring_cutin_raceline.csv')
     bridge_config = os.path.join(bridge_share, 'config', 'sim.yaml')
     use_rviz = LaunchConfiguration('use_rviz')
     use_safety = LaunchConfiguration('use_safety')
@@ -80,7 +82,9 @@ def generate_launch_description():
         }
     )
     if use_opponent:
-        ox, oy, otheta = _pose_at_s(path_file, 40.0)
+        opponent_path = cutin_path_file if opponent_cutin else path_file
+        opponent_start_s = 35.0 if opponent_cutin else 40.0
+        ox, oy, otheta = _pose_at_s(opponent_path, opponent_start_s)
         bridge_params.update({'sx1': ox, 'sy1': oy, 'stheta1': otheta})
 
     bridge = Node(
@@ -117,12 +121,12 @@ def generate_launch_description():
         name='opp_pure_pursuit_node',
         parameters=[
             {
-                'path_file': path_file,
+                'path_file': cutin_path_file if opponent_cutin else path_file,
                 'odom_topic': '/opp_racecar/odom',
                 'drive_topic': '/opp_drive',
                 'path_topic': '/opp_tracked_path',
-                'speed_scale': 0.30,
-                'max_speed': 2.2,
+                'speed_scale': 0.15 if opponent_cutin else 0.30,
+                'max_speed': 1.2 if opponent_cutin else 2.2,
                 'lookahead_distance': 1.0,
                 'lookahead_speed_gain': 0.10,
                 'stop_after_laps': 1,

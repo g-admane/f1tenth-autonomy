@@ -185,7 +185,32 @@ The ego stopped behind the braking opponent and remained stopped for the rest of
 
 ![Map-aware safety stopping behind a braking opponent](results/braking_opponent_analysis/trajectory.png)
 
-The opponent is still cooperative in the sense that it follows the planned raceline and brakes at a known time. A cut-in opponent that enters from the side is not tested yet.
+The opponent is still cooperative in the sense that it follows the planned raceline and brakes at a known time.
+
+### Cut-in opponent test
+
+The cut-in opponent starts 0.35 m to the right of the raceline at the 35 m point and merges onto the ego's line between 40 m and 45 m. It drives at 30% speed, capped at 1.2 m/s.
+
+Run:
+
+```bash
+bash scripts/run_safety_cutin_opponent.sh
+bash scripts/run_safety_cutin_opponent_viz.sh
+```
+
+| Cut-in opponent metric | Result |
+|---|---:|
+| First safety intervention | 12.8 s |
+| Minimum unknown clearance | 0.65 m |
+| Minimum center-to-center distance | 0.94 m |
+| Minimum TTC | 0.32 s |
+| Minimum speed limit | 0.69 m/s |
+| Collision | no |
+| Lap completed | no |
+
+The ego slowed from 4.0 m/s to below 1.0 m/s as the opponent merged and followed it. It did not STOP because the opponent kept moving. The braking test is the moving-object stop test; the cut-in test proves that a lateral entry on an unmapped car is detected.
+
+![Map-aware safety following a cut-in opponent](results/cutin_opponent_analysis/trajectory.png)
 
 ### Ablation and commands
 
@@ -215,6 +240,13 @@ Run the braking-opponent test:
 ```bash
 bash scripts/run_safety_braking_opponent.sh
 bash scripts/run_safety_braking_opponent_viz.sh
+```
+
+Run the cut-in opponent test:
+
+```bash
+bash scripts/run_safety_cutin_opponent.sh
+bash scripts/run_safety_cutin_opponent_viz.sh
 ```
 
 Reproduce the front-cone-only ablation:
@@ -250,7 +282,10 @@ f1tenth-autonomy/
 │   ├── run_safety_moving_obstacle_viz.sh
 │   ├── run_safety_braking_opponent.sh
 │   ├── run_safety_braking_opponent_viz.sh
+│   ├── run_safety_cutin_opponent.sh
+│   ├── run_safety_cutin_opponent_viz.sh
 │   ├── make_obstacle_map.py
+│   ├── make_cutin_path.py
 │   ├── analyze_bag.py
 │   └── plot_trajectory.py
 ├── sim_ws/
@@ -278,7 +313,8 @@ f1tenth-autonomy/
     ├── safety_clean_analysis/            # map-aware safety clean lap
     ├── safety_obstacle_analysis/         # map-aware static obstacle test
     ├── moving_obstacle_analysis/         # cooperative moving opponent test
-    └── braking_opponent_analysis/        # non-cooperative braking opponent test
+    ├── braking_opponent_analysis/        # non-cooperative braking opponent test
+    └── cutin_opponent_analysis/          # lateral cut-in opponent test
 ```
 
 ## What changed from the original project
@@ -435,17 +471,40 @@ colcon test-result --verbose
 
 The package test suite currently reports **18 passed, 1 skipped**. The skipped test is the default copyright template test. The implemented checks cover raceline length, map/raceline consistency, steering direction, front-sector selection, stopping distance, TTC mapping, map-residual filtering, lint, and docstring style.
 
+## Autonomy scope
+
+This baseline is a closed-loop path follower with a map-aware safety monitor, not an online autonomous racing agent.
+
+| Capability | Current state |
+|---|---|
+| Localization | simulator odometry (ground truth); no AMCL or SLAM |
+| Global path | precomputed raceline |
+| Local planning | none; the path is fixed |
+| Steering | Pure Pursuit follows the fixed path |
+| Speed | fixed raceline profile scaled by 0.55; safety can only cap it |
+| Perception | live LiDAR plus map-prior residual unknown-object detection |
+| Decision | slow or stop for an unmapped object; no overtaking or replanning |
+| Racing | no lap-time optimization and no opponent strategy |
+
+What is autonomous: the perception and safety loop can read an unmapped obstacle, compare it with the prior map, and decide to slow or stop. The actuator loop follows the path and executes that speed cap.
+
+What is not autonomous: the car does not choose its own path, does not steer around an obstacle, does not optimize lap time online, does not estimate its own pose from sensors, and does not race an opponent. Those are the target system, not the current baseline.
+
+The target autonomous race car needs localization or SLAM, local planning, online steering and speed optimization (MPC/MPPI or learning), opponent strategy, and hardware validation. The current work is the safety and verification foundation for that system.
+
+The immediate roadmap is to finish the localization-error test and the controller comparison, then switch to the online racing planner.
+
 ## Current limitations
 
 - Localization is not yet tested. The baseline uses simulator odometry.
-- The map-aware safety layer assumes an accurate prior map and accurate localization. The baseline uses simulator odometry. An obstacle already present in the prior map is treated as known geometry. Braking is now tested, but a cut-in opponent is not.
+- The map-aware safety layer assumes an accurate prior map and accurate localization. The baseline uses simulator odometry. An obstacle already present in the prior map is treated as known geometry. The moving, braking, and cut-in opponent scenarios are now tested in simulation.
 - There is one controller and no multi-seed comparison yet.
 - There is no recorded demo video or CI workflow yet.
 - The original custom stack in `ros2_ws` is an archive and should stay out of the active path.
 
 ## Next milestones
 
-1. Add a cut-in opponent and evaluate the map filter under localization error.
+1. Evaluate the map filter under localization error.
 2. Publish simulated time and lap status, then benchmark Pure Pursuit vs Stanley vs an MPC/MPPI controller.
 3. Add AMCL and a localization pipeline after the odometry baseline remains clean.
 4. Add a short demo video and a CI workflow.

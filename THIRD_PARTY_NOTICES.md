@@ -29,6 +29,7 @@ under their own licenses.
   - raceline SHA-256: `c4a60b8ab2330c063046b08a39dc8563e61bc75322af66133e829e7784a3f007`
 - The upstream repository is based on the TUMFTM racetrack database and OpenStreetMap data, and was downscaled 1:10 for F1TENTH.
 - The static-obstacle test map in this repository is derived from the same map and is therefore also provided under GPL-3.0.
+- The cut-in raceline in this repository is derived from the same raceline and is therefore also provided under GPL-3.0.
 
 The upstream README requests this citation:
 

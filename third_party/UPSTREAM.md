@@ -21,6 +21,7 @@
 - The map PNG and raceline CSV match the upstream files byte-for-byte. Checksums are recorded in `THIRD_PARTY_NOTICES.md`.
 - The source repository is based on the TUMFTM racetrack database and OpenStreetMap, and its README requests the Betz et al. (2022) citation, also recorded in `THIRD_PARTY_NOTICES.md`.
 - `Nuerburgring_obstacle_map.png` is a derived test map with an added static obstacle and is also provided under GPL-3.0.
+- `Nuerburgring_cutin_raceline.csv` is a derived raceline with a lateral merge and is also provided under GPL-3.0.
 
 ## my_racing_controller
 

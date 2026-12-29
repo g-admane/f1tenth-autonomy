@@ -694,7 +694,9 @@ A second F1TENTH agent now tests a moving opponent. The opponent follows the sam
 
 A braking-opponent test is now included. The opponent drives normally, then brakes and holds position at 18.0 seconds. The ego first intervenes at 20.8 seconds, stops at 21.1 seconds, and remains stopped. Its minimum clearance is 0.49 m and there is no collision. That is the moving-object STOP proof.
 
-The moving-opponent test is cooperative, while the braking test is non-cooperative but still follows the raceline. A cut-in opponent is not tested. A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated it; the map prior proved more reliable.
+A cut-in-opponent test is also included. The opponent starts 0.35 m to the right of the raceline and merges onto the ego's line between 40 m and 45 m. The ego first intervenes at 12.8 seconds, slows below 1.0 m/s, and follows with a minimum clearance of 0.65 m. It does not STOP because the opponent keeps moving.
+
+A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated it; the map prior proved more reliable.
 
 ---
 
@@ -726,6 +728,8 @@ The moving-opponent test ran for 62.1 s. The ego caught the opponent at 25.1 s, 
 
 The braking-opponent test braked at 18.0 s. The ego stopped at 21.1 s with a minimum clearance of 0.49 m and a minimum center distance of 0.78 m. It had no collision and remained stopped. This is the moving-object stop proof.
 
+The cut-in-opponent test started its opponent 0.35 m to the right of the raceline and merged by 45 m. The ego first intervened at 12.8 s, slowed below 1.0 m/s, and followed with a minimum clearance of 0.65 m and no collision.
+
 ---
 
 ## 11. What this baseline does not do yet
@@ -736,23 +740,25 @@ It does not:
 - use AMCL;
 - use Nav2;
 - use a map server for localization (the optional RViz view uses it for display only);
-- handle a cut-in opponent;
+- plan a new path, pass the opponent, or optimize lap time online;
 - drive at the raceline's full speed;
 - compare multiple controllers;
 - test multiple random seeds;
 - run on a physical car;
 - have a video/GIF yet.
 
-The safety layer is now map-aware and has cooperative-moving and braking-opponent tests. It assumes an accurate prior map and accurate localization. It does not yet test a cut-in opponent or handle an obstacle that is already in the prior map.
+The safety layer is now map-aware and has cooperative-moving, braking, and cut-in opponent tests. It assumes an accurate prior map and accurate localization. It does not plan a new path, overtake, or optimize lap time online.
+
+The car is autonomous in the control loop: it can perceive an unmapped object and slow or stop. It is not autonomous in the planning sense: the raceline and speed profile are precomputed, and the safety layer can only cap speed. The target race car needs localization, local planning, and online steering and speed optimization. See the autonomy scope in README.md.
 
 The next technical milestones are:
 
-1. Add a cut-in opponent.
-2. Evaluate the map filter under localization error.
-3. Add Stanley and MPC/MPPI controllers.
-4. Add AMCL and a localization pipeline.
-5. Add multiple seeds and a full benchmark table.
-6. Add a demo video and a CI workflow.
+1. Evaluate the map filter under localization error.
+2. Add Stanley and MPC/MPPI controllers.
+3. Add AMCL and a localization pipeline.
+4. Add multiple seeds and a full benchmark table.
+5. Add a demo video and a CI workflow.
+6. Then move to online racing and planning.
 
 ---
 
@@ -969,10 +975,11 @@ For now, we are intentionally slowing down. The sequence is:
 7. Add map-prior wall filtering and show the ablation. Done.
 8. Add a cooperative moving-opponent test. Done.
 9. Add a braking opponent. Done.
-10. Add a cut-in opponent.
-11. Add localization.
+10. Add a cut-in opponent. Done.
+11. Add localization error testing.
 12. Compare controllers.
-13. Then return to GitHub maintenance and profile polish.
+13. Then move to online racing and planning.
+14. Then return to GitHub maintenance and profile polish.
 
 ---
 
@@ -1009,6 +1016,10 @@ bash scripts/run_safety_moving_obstacle_viz.sh
 # Braking opponent test
 bash scripts/run_safety_braking_opponent.sh
 bash scripts/run_safety_braking_opponent_viz.sh
+
+# Cut-in opponent test
+bash scripts/run_safety_cutin_opponent.sh
+bash scripts/run_safety_cutin_opponent_viz.sh
 ```
 
 ### Stop it
@@ -1054,6 +1065,8 @@ scripts/run_safety_moving_obstacle.sh           cooperative moving opponent test
 scripts/run_safety_moving_obstacle_viz.sh       moving opponent test with RViz
 scripts/run_safety_braking_opponent.sh          braking opponent stop test
 scripts/run_safety_braking_opponent_viz.sh      braking opponent test with RViz
+scripts/run_safety_cutin_opponent.sh            cut-in opponent test
+scripts/run_safety_cutin_opponent_viz.sh        cut-in opponent test with RViz
 scripts/analyze_bag.py                         measure a recorded run
 scripts/plot_trajectory.py                     draw the path
 sim_ws/src/my_racing_controller/               controller, launch, tests, map, raceline
