@@ -93,6 +93,7 @@ There was no Git metadata, top-level README, license, analysis script, or test f
 - The earlier fixed-threshold and adaptive front-cone versions are preserved as ablations. The map filter can be disabled with `use_map_filter:=false`.
 - Added `run_safety.sh`, `run_safety_viz.sh`, `run_safety_front_cone.sh`, `run_safety_front_cone_viz.sh`, and the static-obstacle test scripts.
 - Added a two-agent launch mode with an opponent Pure Pursuit controller, plus the moving-opponent test scripts and RViz odometry arrow.
+- Added a localization-error injection node that biases only the safety odometry, plus an offline pose-error sweep and heatmap.
 - Added an obstacle test map and its generation script. The map is derived from the GPL Nürburgring map.
 - Extended `analyze_bag.py` to report safety interventions, stops, front clearance, TTC, and stopping-distance range.
 
@@ -187,19 +188,48 @@ The braking-opponent test used the same two-agent setup, but the opponent braked
 
 The cut-in test used an offset raceline that is 0.35 m to the right from 35 m to 40 m and merges back to the main line by 45 m. The opponent follows a 1.2 m/s cut-in path. The ego first intervened at 12.8 s, slowed below 1.0 m/s, and followed with a minimum front clearance of 0.65 m and a minimum center-to-center distance of 0.94 m. There was no collision. It did not complete the lap because it stayed behind the merge. The cut-in test proves that an unmapped car entering laterally is detected. It does not prove a moving-object stop because the opponent kept moving; the braking test supplies that result.
 
-Safety outputs are in `results/safety_clean_analysis/`, `results/safety_obstacle_analysis/`, `results/moving_obstacle_analysis/`, `results/braking_opponent_analysis/`, `results/cutin_opponent_analysis/`, `results/safety_fixed_*`, and `results/safety_adaptive_*`.
+Safety outputs are in `results/safety_clean_analysis/`, `results/safety_obstacle_analysis/`, `results/moving_obstacle_analysis/`, `results/braking_opponent_analysis/`, `results/cutin_opponent_analysis/`, `results/localization_error_analysis/`, `results/localization_error_sweep/`, `results/safety_fixed_*`, and `results/safety_adaptive_*`.
 
 A subtle implementation detail: the first map-aware clean run produced three false SLOW samples because it paired the latest odom pose with a slightly older scan. Matching scan and odom by header timestamp removed the false positives. This is recorded here because the exact comparison matters for map-residual safety.
 
 ### What the safety layer does not prove
 
 - It does not prove collision avoidance under sensor noise, latency, localization error, or moving obstacles.
-- The map filter assumes an accurate prior map and accurate localization. The baseline uses simulator odometry.
+- The map filter assumes an accurate prior map and accurate localization. The baseline uses simulator odometry; the localization test is a controlled pose bias, not AMCL.
 - An obstacle already present in the prior map is treated as known geometry; lane semantics is future work.
 - The moving-opponent test is cooperative; the braking test is non-cooperative; the cut-in opponent enters laterally but still follows a scripted path.
-- The ego still follows a precomputed raceline. It does not plan a new path, pass the opponent, or optimize lap time online.
+- The ego still follows a precomputed raceline. The controllers (Pure Pursuit, Stanley, and MPPI) track that path; none of them plans a new path, passes the opponent, or optimizes lap time online.
+- The speed profile is fixed, not optimized during the lap.
 - It uses a simple kinematic stopping-distance model and TTC, not a formal safety case.
 - A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated the corridor; the map prior proved more reliable.
+
+### Localization-error sensitivity
+
+The map-prior filter compares the live scan with a scan predicted at the safety node's pose. To test that assumption, the controller keeps the true odometry while the safety node receives a copy with a controlled body-frame pose bias.
+
+The offline sweep used 35 lateral/yaw combinations and 1183 sampled scans from a full clean lap. The nominal 0/0 case had zero interventions. The worst case had 44/1183 false SLOW frames (3.7%) and zero STOP frames. No false STOP appeared at the maximum tested error of 0.3 m lateral and 0.1 rad yaw.
+
+A full ROS lap with 0.2 m lateral error produced 187 false SLOW samples (3.2%), zero false STOP samples, no collision, and a 116.88 s lap. The minimum unknown clearance was 1.14 m and the minimum speed limit was 3.00 m/s.
+
+This is a controlled pose-bias test, not an AMCL or SLAM evaluation. It shows the map prior is robust enough to avoid false stops under moderate bias but is sensitive to false slowdowns. Localization-error behavior remains a limitation.
+
+Safety outputs are in `results/localization_error_sweep/` and `results/localization_error_analysis/`.
+
+### Controller comparison
+
+The same raceline, fixed speed profile, map-aware safety layer, and start pose were used for all three controllers.
+
+| Controller | Lap time | Max cross-track | Mean cross-track | Collision | Safety interventions |
+|---|---:|---:|---:|---:|---:|
+| Pure Pursuit | 116.5 s | 0.135 m | 0.056 m | no | 0 |
+| Stanley | 117.8 s | 0.341 m | 0.109 m | no | 0 |
+| MPPI (96 samples, 10 steps, Pure Pursuit prior) | 116.5 s | 0.111 m | 0.050 m | no | 0 |
+
+MPPI matched Pure Pursuit on lap time and had lower cross-track error. Stanley was slower and less accurate on this track. The MPPI implementation is a sampling path tracker with a fixed speed profile; it is not a minimum-lap-time racing planner.
+
+These runs used the map-aware safety layer; all had zero safety interventions and no collision. The speed profile was fixed, so the comparison measures path tracking rather than lap-time optimization.
+
+Controller outputs are in `results/controller_stanley_analysis/`, `results/controller_mppi_analysis/`, and `results/controller_comparison.png`.
 
 ## Current test status
 
@@ -226,11 +256,11 @@ The package test suite reports **18 passed, 1 skipped**. The skipped test is the
 - `run_baseline.sh` currently assumes a prebuilt workspace. A fresh clone needs one `colcon build` first.
 - The bridge's upstream parameter declarations produce deprecation warnings on ROS 2 Jazzy. This is a good future upstream cleanup.
 - The custom stack under `ros2_ws` is still an architecturally inconsistent archive. Keep it out of the active path until it is rebuilt or removed.
-- The map-aware safety layer assumes an accurate prior map and localization. The moving, braking, and cut-in scenarios are tested only in simulation, and there is no lane-semantics layer for obstacles already present in the prior map.
+- The map-aware safety layer assumes an accurate prior map and localization. The moving, braking, and cut-in scenarios are tested only in simulation, and there is no lane-semantics layer for obstacles already present in the prior map. The controller comparison is path tracking at fixed speed, not online racing.
 
 ## Recommended next steps
 
-1. Evaluate the map filter under localization error.
+1. Build the online racing planner: optimize path and speed, handle opponents, and keep the safety layer as a constraint.
 2. Publish simulated time and lap status, then compare controllers over multiple seeds with fixed metrics.
 3. Add a second controller (Stanley or MPC) and compare lap time, collisions, cross-track error, and latency.
 4. Add AMCL and a localization pipeline after the odometry baseline stays clean.

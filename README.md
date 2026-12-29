@@ -212,6 +212,45 @@ The ego slowed from 4.0 m/s to below 1.0 m/s as the opponent merged and followed
 
 ![Map-aware safety following a cut-in opponent](results/cutin_opponent_analysis/trajectory.png)
 
+### Localization-error sensitivity
+
+The map filter assumes the odometry pose is accurate. To measure that sensitivity without adding a full AMCL stack yet, the controller still uses the true odometry while the safety node receives a copy with a controlled body-frame pose bias. This isolates localization error in the safety layer.
+
+Commands:
+
+```bash
+# Default test: 0.2 m lateral offset, 0.05 rad yaw offset
+bash scripts/run_safety_localization_error.sh
+bash scripts/run_safety_localization_error_viz.sh
+
+# Offline sweep over the recorded full clean lap
+python3 scripts/localization_error_sweep.py   --bag results/full_scan_bag   --map sim_ws/src/my_racing_controller/maps/Nuerburgring_map.yaml   --output results/localization_error_sweep/sweep.json
+```
+
+The sweep used 35 pose-error combinations and 1183 sampled scans from a clean lap.
+
+| Pose-error sweep | Result |
+|---|---:|
+| Nominal 0 m / 0 rad | 0 false interventions |
+| Worst false SLOW rate | 44 / 1183 frames, 3.7% |
+| False STOP rate | 0 |
+| Maximum tested error | 0.3 m lateral, 0.1 rad yaw |
+
+A full ROS lap at 0.2 m lateral error produced:
+
+| Validation lap | Result |
+|---|---:|
+| Lap time | 116.88 s |
+| Safety intervention samples | 187 (3.2%) |
+| False STOP samples | 0 |
+| Collision | no |
+| Minimum unknown clearance | 1.14 m |
+| Minimum speed limit | 3.00 m/s |
+
+The map filter is robust enough to avoid false stops under these errors, but it is sensitive to false slows. The pose-error test is a controlled bias injection, not an AMCL or SLAM evaluation. Full localization and pose-error robustness remain the next localization step.
+
+![False SLOW frames under localization error](results/localization_error_sweep/heatmap.png)
+
 ### Ablation and commands
 
 Run the current map-aware safety layer:
@@ -249,6 +288,13 @@ bash scripts/run_safety_cutin_opponent.sh
 bash scripts/run_safety_cutin_opponent_viz.sh
 ```
 
+Run the localization-error test:
+
+```bash
+bash scripts/run_safety_localization_error.sh
+bash scripts/run_safety_localization_error_viz.sh
+```
+
 Reproduce the front-cone-only ablation:
 
 ```bash
@@ -284,6 +330,8 @@ f1tenth-autonomy/
 │   ├── run_safety_braking_opponent_viz.sh
 │   ├── run_safety_cutin_opponent.sh
 │   ├── run_safety_cutin_opponent_viz.sh
+│   ├── run_safety_localization_error.sh
+│   ├── run_safety_localization_error_viz.sh
 │   ├── make_obstacle_map.py
 │   ├── make_cutin_path.py
 │   ├── analyze_bag.py
@@ -314,7 +362,9 @@ f1tenth-autonomy/
     ├── safety_obstacle_analysis/         # map-aware static obstacle test
     ├── moving_obstacle_analysis/         # cooperative moving opponent test
     ├── braking_opponent_analysis/        # non-cooperative braking opponent test
-    └── cutin_opponent_analysis/          # lateral cut-in opponent test
+    ├── cutin_opponent_analysis/          # lateral cut-in opponent test
+    ├── localization_error_analysis/      # ROS pose-error validation
+    └── localization_error_sweep/         # offline pose-error sweep
 ```
 
 ## What changed from the original project
@@ -492,21 +542,22 @@ What is not autonomous: the car does not choose its own path, does not steer aro
 
 The target autonomous race car needs localization or SLAM, local planning, online steering and speed optimization (MPC/MPPI or learning), opponent strategy, and hardware validation. The current work is the safety and verification foundation for that system.
 
-The immediate roadmap is to finish the localization-error test and the controller comparison, then switch to the online racing planner.
+The safety and controller foundation is now complete. The next phase is the online racing planner: optimize the path and speed online, handle opponents, and add AMCL/SLAM.
+
 
 ## Current limitations
 
 - Localization is not yet tested. The baseline uses simulator odometry.
 - The map-aware safety layer assumes an accurate prior map and accurate localization. The baseline uses simulator odometry. An obstacle already present in the prior map is treated as known geometry. The moving, braking, and cut-in opponent scenarios are now tested in simulation.
-- There is one controller and no multi-seed comparison yet.
+- The controllers are path trackers with a fixed speed profile. There is no online lap-time optimization, opponent strategy, or AMCL/SLAM yet.
 - There is no recorded demo video or CI workflow yet.
 - The original custom stack in `ros2_ws` is an archive and should stay out of the active path.
 
 ## Next milestones
 
-1. Evaluate the map filter under localization error.
-2. Publish simulated time and lap status, then benchmark Pure Pursuit vs Stanley vs an MPC/MPPI controller.
-3. Add AMCL and a localization pipeline after the odometry baseline remains clean.
+1. Build the online racing planner: optimize path and speed, handle overtaking, and keep the map-aware safety layer as a constraint.
+2. Add AMCL/SLAM and test the complete stack under real localization.
+3. Move the verified stack toward hardware.
 4. Add a short demo video and a CI workflow.
 5. Separate the collision and clean-shutdown patches into upstream-ready PRs.
 6. Keep the repository active with issues, pull requests, and additional benchmarks.

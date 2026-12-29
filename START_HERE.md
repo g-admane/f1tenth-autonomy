@@ -696,6 +696,10 @@ A braking-opponent test is now included. The opponent drives normally, then brak
 
 A cut-in-opponent test is also included. The opponent starts 0.35 m to the right of the raceline and merges onto the ego's line between 40 m and 45 m. The ego first intervenes at 12.8 seconds, slows below 1.0 m/s, and follows with a minimum clearance of 0.65 m. It does not STOP because the opponent keeps moving.
 
+The localization-error test biases only the safety pose, while the controller keeps the true pose. The sweep tested 0.3 m lateral and 0.1 rad yaw errors: no false STOPs, worst false SLOW rate 3.7%. A full lap at 0.2 m lateral error had 3.2% false SLOW samples, no false STOP, no collision, and a 116.9 s lap. This is a controlled pose-bias test, not AMCL.
+
+The controller comparison is now complete. Pure Pursuit, Stanley, and MPPI all used the same raceline, fixed speed profile, map-aware safety, and start pose. Pure Pursuit did 116.5 s with 0.135 m max cross-track; Stanley did 117.8 s with 0.341 m; MPPI did 116.5 s with 0.111 m. No controller collided or triggered safety. The MPPI is a sampling path tracker with a Pure Pursuit prior and a fixed speed profile, not a racing planner.
+
 A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated it; the map prior proved more reliable.
 
 ---
@@ -742,7 +746,6 @@ It does not:
 - use a map server for localization (the optional RViz view uses it for display only);
 - plan a new path, pass the opponent, or optimize lap time online;
 - drive at the raceline's full speed;
-- compare multiple controllers;
 - test multiple random seeds;
 - run on a physical car;
 - have a video/GIF yet.
@@ -751,14 +754,15 @@ The safety layer is now map-aware and has cooperative-moving, braking, and cut-i
 
 The car is autonomous in the control loop: it can perceive an unmapped object and slow or stop. It is not autonomous in the planning sense: the raceline and speed profile are precomputed, and the safety layer can only cap speed. The target race car needs localization, local planning, and online steering and speed optimization. See the autonomy scope in README.md.
 
+The safety and controller foundation is now complete. The next phase is the online racing planner: optimize path and speed online, handle opponents, and add AMCL/SLAM.
+
 The next technical milestones are:
 
-1. Evaluate the map filter under localization error.
-2. Add Stanley and MPC/MPPI controllers.
-3. Add AMCL and a localization pipeline.
-4. Add multiple seeds and a full benchmark table.
-5. Add a demo video and a CI workflow.
-6. Then move to online racing and planning.
+1. Build the online racing planner.
+2. Add AMCL/SLAM and test the complete stack under real localization.
+3. Add multiple seeds and a full benchmark table.
+4. Add a demo video and a CI workflow.
+5. Then move to hardware.
 
 ---
 
@@ -976,8 +980,8 @@ For now, we are intentionally slowing down. The sequence is:
 8. Add a cooperative moving-opponent test. Done.
 9. Add a braking opponent. Done.
 10. Add a cut-in opponent. Done.
-11. Add localization error testing.
-12. Compare controllers.
+11. Add localization error testing. Done.
+12. Compare controllers. Done.
 13. Then move to online racing and planning.
 14. Then return to GitHub maintenance and profile polish.
 
@@ -1020,6 +1024,15 @@ bash scripts/run_safety_braking_opponent_viz.sh
 # Cut-in opponent test
 bash scripts/run_safety_cutin_opponent.sh
 bash scripts/run_safety_cutin_opponent_viz.sh
+
+# Localization-error test
+bash scripts/run_safety_localization_error.sh
+bash scripts/run_safety_localization_error_viz.sh
+
+# Controller comparison
+bash scripts/run_controller_pure_pursuit.sh
+bash scripts/run_controller_stanley.sh
+bash scripts/run_controller_mppi.sh
 ```
 
 ### Stop it
@@ -1067,6 +1080,11 @@ scripts/run_safety_braking_opponent.sh          braking opponent stop test
 scripts/run_safety_braking_opponent_viz.sh      braking opponent test with RViz
 scripts/run_safety_cutin_opponent.sh            cut-in opponent test
 scripts/run_safety_cutin_opponent_viz.sh        cut-in opponent test with RViz
+scripts/run_safety_localization_error.sh       safety pose-error test
+scripts/run_safety_localization_error_viz.sh   pose-error test with RViz
+scripts/run_controller_pure_pursuit.sh         Pure Pursuit controller
+scripts/run_controller_stanley.sh              Stanley controller
+scripts/run_controller_mppi.sh                 sampling MPPI controller
 scripts/analyze_bag.py                         measure a recorded run
 scripts/plot_trajectory.py                     draw the path
 sim_ws/src/my_racing_controller/               controller, launch, tests, map, raceline

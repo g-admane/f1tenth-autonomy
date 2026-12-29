@@ -41,6 +41,16 @@ class PurePursuitNode(Node):
         self.declare_parameter('control_rate', 50.0)
         self.declare_parameter('stop_after_laps', 1)
         self.declare_parameter('brake_after_s', 0.0)
+        self.declare_parameter('controller_type', 'pure_pursuit')
+        self.declare_parameter('stanley_gain', 0.8)
+        self.declare_parameter('mppi_horizon', 10)
+        self.declare_parameter('mppi_samples', 96)
+        self.declare_parameter('mppi_dt', 0.05)
+        self.declare_parameter('mppi_noise', 0.18)
+        self.declare_parameter('mppi_cost_cross_track', 10.0)
+        self.declare_parameter('mppi_cost_heading', 1.5)
+        self.declare_parameter('mppi_cost_control', 0.15)
+        self.declare_parameter('mppi_cost_prior', 0.5)
         self.declare_parameter('lap_arming_fraction', 0.5)
         self.declare_parameter('lap_radius', 0.5)
         self.declare_parameter('safety_topic', '/safety/speed_limit')
@@ -58,6 +68,16 @@ class PurePursuitNode(Node):
         self.control_rate = float(self.get_parameter('control_rate').value)
         self.stop_after_laps = int(self.get_parameter('stop_after_laps').value)
         self.brake_after_s = float(self.get_parameter('brake_after_s').value)
+        self.controller_type = self.get_parameter('controller_type').value
+        self.stanley_gain = float(self.get_parameter('stanley_gain').value)
+        self.mppi_horizon = int(self.get_parameter('mppi_horizon').value)
+        self.mppi_samples = int(self.get_parameter('mppi_samples').value)
+        self.mppi_dt = float(self.get_parameter('mppi_dt').value)
+        self.mppi_noise = float(self.get_parameter('mppi_noise').value)
+        self.mppi_cost_cross_track = float(self.get_parameter('mppi_cost_cross_track').value)
+        self.mppi_cost_heading = float(self.get_parameter('mppi_cost_heading').value)
+        self.mppi_cost_control = float(self.get_parameter('mppi_cost_control').value)
+        self.mppi_cost_prior = float(self.get_parameter('mppi_cost_prior').value)
         self.lap_arming_fraction = float(self.get_parameter('lap_arming_fraction').value)
         self.lap_radius = float(self.get_parameter('lap_radius').value)
         self.safety_topic = self.get_parameter('safety_topic').value
@@ -74,7 +94,9 @@ class PurePursuitNode(Node):
         self.path_file = path_file
 
         try:
-            self.xy, self.speed_profile, self.s_total = self._load_path(self.path_file)
+            self.xy, self.speed_profile, self.path_psi, self.s_total = self._load_path(
+                self.path_file
+            )
         except Exception as exc:
             self.get_logger().fatal(f'Failed to load raceline {self.path_file}: {exc}')
             raise
@@ -91,6 +113,8 @@ class PurePursuitNode(Node):
         self.lap_armed = False
         self.finished = False
         self.braking = False
+        self.mppi_sequence = np.zeros(self.mppi_horizon)
+        self.mppi_rng = np.random.default_rng(7)
         self.run_started_at = None
         self.safety_limit = None
         self.safety_received_at = None
@@ -109,7 +133,8 @@ class PurePursuitNode(Node):
 
         self.get_logger().info(
             f'Loaded {self.n} waypoints from {self.path_file} '
-            f'(length {self.s_total:.2f} m, speed scale {self.speed_scale:.2f})'
+            f'(length {self.s_total:.2f} m, speed scale {self.speed_scale:.2f}, '
+            f'controller {self.controller_type})'
         )
 
     @staticmethod
@@ -125,10 +150,11 @@ class PurePursuitNode(Node):
         if data.ndim != 2 or data.shape[1] < 5 or data.shape[0] < 2:
             raise ValueError('expected x,y,psi,kappa,vx rows')
         xy = data[:, :2].astype(float)
+        psi = data[:, 2].astype(float)
         speed = data[:, 4].astype(float)
         s = self._arc_length(xy)
         closing = float(np.hypot(*(xy[0] - xy[-1])))
-        return xy, speed, float(s[-1] + closing)
+        return xy, speed, psi, float(s[-1] + closing)
 
     def _odom_callback(self, msg):
         pose = msg.pose.pose
@@ -221,13 +247,18 @@ class PurePursuitNode(Node):
                 self.get_logger().info('Stop condition reached; commanding zero speed')
                 return
 
-        lookahead = self.lookahead_distance + self.lookahead_speed_gain * abs(self.speed)
-        target = self._target(self.s[self.index] + lookahead)
-        steering = self._compute_steering(
-            self.pose, self.yaw, target, WHEELBASE, self.steering_limit
-        )
         speed = min(self.speed_profile[self.index] * self.speed_scale, self.max_speed)
         speed = self._apply_safety_limit(speed)
+        if self.controller_type == 'stanley':
+            steering = self._stanley_steering(x, y, self.yaw, self.index, self.speed)
+        elif self.controller_type == 'mppi':
+            steering = self._mppi_steering(x, y, self.yaw, self.index, speed)
+        else:
+            lookahead = self.lookahead_distance + self.lookahead_speed_gain * abs(self.speed)
+            target = self._target(self.s[self.index] + lookahead)
+            steering = self._compute_steering(
+                self.pose, self.yaw, target, WHEELBASE, self.steering_limit
+            )
         self._publish_drive(speed, steering)
 
     @staticmethod
@@ -242,6 +273,75 @@ class PurePursuitNode(Node):
             2.0 * wheelbase * math.sin(math.atan2(local_y, local_x)), chord
         )
         return float(np.clip(steering, -steering_limit, steering_limit))
+
+    @staticmethod
+    def _wrap_angle(angle):
+        """Wrap an angle or angle array to [-pi, pi]."""
+        return np.arctan2(np.sin(angle), np.cos(angle))
+
+    def _stanley_steering(self, x, y, yaw, index, speed):
+        """Stanley steering at the front axle."""
+        path_psi = self.path_psi[index]
+        front_x = x + 0.165 * math.cos(yaw)
+        front_y = y + 0.165 * math.sin(yaw)
+        dx = front_x - self.xy[index, 0]
+        dy = front_y - self.xy[index, 1]
+        cross_track_right = dx * math.sin(path_psi) - dy * math.cos(path_psi)
+        heading_error = float(self._wrap_angle(path_psi - yaw))
+        steering = heading_error + math.atan2(
+            self.stanley_gain * cross_track_right, max(abs(speed), 0.5)
+        )
+        return float(np.clip(steering, -self.steering_limit, self.steering_limit))
+
+    def _mppi_steering(self, x, y, yaw, index, speed):
+        """Sampling-based MPPI steering along the raceline."""
+        horizon = self.mppi_horizon
+        samples = self.mppi_samples
+        dt = self.mppi_dt
+        lookahead = self.lookahead_distance + self.lookahead_speed_gain * abs(self.speed)
+        target = self._target(self.s[self.index] + lookahead)
+        nominal_steering = self._compute_steering(
+            self.pose, self.yaw, target, WHEELBASE, self.steering_limit
+        )
+        nominal = np.full(horizon, nominal_steering)
+        noise = self.mppi_rng.normal(0.0, self.mppi_noise, size=(samples, horizon))
+        sequences = np.clip(
+            nominal[None, :] + noise, -self.steering_limit, self.steering_limit
+        )
+        sequences[0] = nominal
+
+        px = np.full(samples, x)
+        py = np.full(samples, y)
+        pyaw = np.full(samples, yaw)
+        cost = np.zeros(samples)
+        window_start = index - 10
+        indices = (window_start + np.arange(140)) % self.n
+        path = self.xy[indices]
+        path_psi = self.path_psi[indices]
+        for step in range(horizon):
+            delta = sequences[:, step]
+            px = px + speed * np.cos(pyaw) * dt
+            py = py + speed * np.sin(pyaw) * dt
+            pyaw = pyaw + speed / WHEELBASE * np.tan(delta) * dt
+            d2 = (px[:, None] - path[None, :, 0]) ** 2 + (
+                py[:, None] - path[None, :, 1]
+            ) ** 2
+            nearest = np.argmin(d2, axis=1)
+            dx = px - path[nearest, 0]
+            dy = py - path[nearest, 1]
+            cross = dx * np.sin(path_psi[nearest]) - dy * np.cos(path_psi[nearest])
+            heading = self._wrap_angle(path_psi[nearest] - pyaw)
+            cost += (
+                self.mppi_cost_cross_track * cross * cross
+                + self.mppi_cost_heading * heading * heading
+                + self.mppi_cost_control * delta * delta
+                + self.mppi_cost_prior * (delta - nominal_steering) ** 2
+            )
+        best = int(np.argmin(cost))
+        self.mppi_sequence = np.concatenate(
+            (sequences[best, 1:], sequences[best, -1:])
+        )
+        return float(sequences[best, 0])
 
     def _publish_drive(self, speed, steering):
         msg = AckermannDriveStamped()

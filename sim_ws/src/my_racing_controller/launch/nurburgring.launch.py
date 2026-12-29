@@ -56,6 +56,14 @@ def generate_launch_description():
     use_opponent = os.environ.get('F1TENTH_OPPONENT', '0') == '1'
     opponent_brake_s = float(os.environ.get('F1TENTH_OPPONENT_BRAKE_S', '0.0'))
     opponent_cutin = os.environ.get('F1TENTH_OPPONENT_CUTIN', '0') == '1'
+    use_localization_error = os.environ.get('F1TENTH_LOCALIZATION_ERROR', '0') == '1'
+    loc_offset_x = float(os.environ.get('F1TENTH_LOC_OFFSET_X', '0.0'))
+    loc_offset_y = float(os.environ.get('F1TENTH_LOC_OFFSET_Y', '0.0'))
+    loc_offset_yaw = float(os.environ.get('F1TENTH_LOC_OFFSET_YAW', '0.0'))
+    controller_type = os.environ.get('F1TENTH_CONTROLLER', 'pure_pursuit')
+    safety_odom_topic = (
+        '/localization/odom' if use_localization_error else '/ego_racecar/odom'
+    )
     map_base = os.path.join(project_share, 'maps', map_name)
     reference_map = os.path.join(project_share, 'maps', 'Nuerburgring_map.yaml')
     cutin_path_file = os.path.join(project_share, 'config', 'nuerburgring_cutin_raceline.csv')
@@ -109,6 +117,7 @@ def generate_launch_description():
                 'lookahead_distance': 1.1,
                 'lookahead_speed_gain': 0.12,
                 'stop_after_laps': 1,
+                'controller_type': controller_type,
                 'require_safety': ParameterValue(use_safety, value_type=bool),
             }
         ],
@@ -139,6 +148,23 @@ def generate_launch_description():
         output='screen',
     )
 
+    localization_error_node = Node(
+        package='my_racing_controller',
+        executable='localization_error_node',
+        name='localization_error_node',
+        parameters=[
+            {
+                'input_topic': '/ego_racecar/odom',
+                'output_topic': '/localization/odom',
+                'offset_x': loc_offset_x,
+                'offset_y': loc_offset_y,
+                'offset_yaw': loc_offset_yaw,
+            }
+        ],
+        condition=IfCondition('true' if use_localization_error else 'false'),
+        output='screen',
+    )
+
     safety_node = Node(
         package='my_racing_controller',
         executable='safety_node',
@@ -146,7 +172,7 @@ def generate_launch_description():
         parameters=[
             {
                 'scan_topic': '/scan',
-                'odom_topic': '/ego_racecar/odom',
+                'odom_topic': safety_odom_topic,
                 'use_map_filter': ParameterValue(use_map_filter, value_type=bool),
                 'reference_map': reference_map,
                 'front_half_angle_deg': 12.0,
@@ -222,6 +248,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_safety', default_value='false'),
         DeclareLaunchArgument('use_map_filter', default_value='true'),
         bridge,
+        localization_error_node,
         safety_node,
         controller,
         opponent_controller,

@@ -28,6 +28,7 @@ setup(
         'console_scripts': [
             'pure_pursuit_node = my_racing_controller.pure_pursuit_node:main',
             'safety_node = my_racing_controller.safety_node:main',
+            'localization_error_node = my_racing_controller.localization_error_node:main',
         ],
     },
 )
