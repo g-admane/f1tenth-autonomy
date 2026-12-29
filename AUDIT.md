@@ -160,7 +160,7 @@ The recorded trajectory is at `results/baseline_analysis/trajectory.png`. The JS
 
 ### LiDAR safety results
 
-Six safety-map runs were recorded: fixed, adaptive front-cone, and map-aware policies, each on the clean track and on the static-obstacle test map. The obstacle is a 0.8 m square at the 100 m point of the raceline. The simulator loads the obstacle map; the safety node uses the original map as its prior. A seventh run used a moving second F1TENTH agent.
+Six safety-map runs were recorded: fixed, adaptive front-cone, and map-aware policies, each on the clean track and on the static-obstacle test map. The obstacle is a 0.8 m square at the 100 m point of the raceline. The simulator loads the obstacle map; the safety node uses the original map as its prior. A seventh run used a cooperative moving opponent and an eighth used a braking opponent.
 
 | Run | Lap time | Collisions | Safety interventions | Min raw front clearance | Min unknown clearance | Min TTC |
 |---|---:|---:|---:|---:|---:|---:|
@@ -172,6 +172,7 @@ Six safety-map runs were recorded: fixed, adaptive front-cone, and map-aware pol
 | Adaptive front-cone, obstacle | no lap | 0 | 428 samples | 0.48 m | n/a | 0.31 s |
 | Map-aware, obstacle | no lap | 0 | 308 samples | 0.48 m | 0.48 m | 0.32 s |
 | Map-aware, moving opponent | no lap | 0 | 1860 samples | 0.80 m | 0.80 m | 0.33 s |
+| Map-aware, braking opponent | no lap | 0 | 3035 samples | 0.49 m | 0.49 m | 0.33 s |
 
 The map-aware clean lap matched the baseline at 116.5 s and issued zero safety interventions because no unmapped objects were present. The front-cone versions intervened on track walls; that is exactly the false-positive problem the map prior removes.
 
@@ -181,7 +182,9 @@ The map-aware obstacle test stopped at 29.4 s with 0.48 m clearance and no colli
 
 The moving-opponent test used a second F1TENTH agent following the same raceline at 30% speed, starting at the 40 m point. The ego caught it at 25.1 s. The safety layer slowed the ego from 4.0 m/s to about 2.2 m/s and kept a minimum center distance of 1.09 m, a minimum front clearance of 0.80 m, and a minimum TTC of 0.33 s. There was no collision. The ego did not complete the lap because it stayed behind the opponent. This proves detection and following, not a moving-object stop: the opponent kept moving, so the safety limit converged to a following speed instead of zero.
 
-Safety outputs are in `results/safety_clean_analysis/`, `results/safety_obstacle_analysis/`, `results/moving_obstacle_analysis/`, `results/safety_fixed_*`, and `results/safety_adaptive_*`.
+The braking-opponent test used the same two-agent setup, but the opponent braked at 18.0 s and held position. The ego first intervened at 20.8 s and stopped at 21.1 s. Its minimum front clearance was 0.49 m, its minimum center-to-center distance to the opponent was 0.78 m, and its minimum TTC was 0.33 s. There was no collision. The ego remained stopped for the rest of the recording. This is the non-cooperative moving-object stop proof: when the moving object stopped, the ego stopped instead of following it.
+
+Safety outputs are in `results/safety_clean_analysis/`, `results/safety_obstacle_analysis/`, `results/moving_obstacle_analysis/`, `results/braking_opponent_analysis/`, `results/safety_fixed_*`, and `results/safety_adaptive_*`.
 
 A subtle implementation detail: the first map-aware clean run produced three false SLOW samples because it paired the latest odom pose with a slightly older scan. Matching scan and odom by header timestamp removed the false positives. This is recorded here because the exact comparison matters for map-residual safety.
 
@@ -190,7 +193,7 @@ A subtle implementation detail: the first map-aware clean run produced three fal
 - It does not prove collision avoidance under sensor noise, latency, localization error, or moving obstacles.
 - The map filter assumes an accurate prior map and accurate localization. The baseline uses simulator odometry.
 - An obstacle already present in the prior map is treated as known geometry; lane semantics is future work.
-- The moving-opponent test is cooperative: the opponent follows the same raceline at a lower speed and never brakes or cuts in.
+- The moving-opponent test is cooperative; the braking test is non-cooperative but still follows the raceline. A cut-in opponent is not tested.
 - It uses a simple kinematic stopping-distance model and TTC, not a formal safety case.
 - A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated the corridor; the map prior proved more reliable.
 
@@ -219,11 +222,11 @@ The package test suite reports **18 passed, 1 skipped**. The skipped test is the
 - `run_baseline.sh` currently assumes a prebuilt workspace. A fresh clone needs one `colcon build` first.
 - The bridge's upstream parameter declarations produce deprecation warnings on ROS 2 Jazzy. This is a good future upstream cleanup.
 - The custom stack under `ros2_ws` is still an architecturally inconsistent archive. Keep it out of the active path until it is rebuilt or removed.
-- The map-aware safety layer assumes an accurate prior map and localization. The moving-opponent test is cooperative, and there is no lane-semantics layer for obstacles already present in the prior map.
+- The map-aware safety layer assumes an accurate prior map and localization. Braking is now tested; a cut-in opponent is not, and there is no lane-semantics layer for obstacles already present in the prior map.
 
 ## Recommended next steps
 
-1. Add a non-cooperative moving obstacle (braking or cut-in) and evaluate the map filter under localization error.
+1. Add a cut-in opponent and evaluate the map filter under localization error.
 2. Publish simulated time and lap status, then compare controllers over multiple seeds with fixed metrics.
 3. Add a second controller (Stanley or MPC) and compare lap time, collisions, cross-track error, and latency.
 4. Add AMCL and a localization pipeline after the odometry baseline stays clean.

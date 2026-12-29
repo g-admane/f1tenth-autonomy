@@ -40,6 +40,7 @@ class PurePursuitNode(Node):
         self.declare_parameter('steering_limit', 0.4)
         self.declare_parameter('control_rate', 50.0)
         self.declare_parameter('stop_after_laps', 1)
+        self.declare_parameter('brake_after_s', 0.0)
         self.declare_parameter('lap_arming_fraction', 0.5)
         self.declare_parameter('lap_radius', 0.5)
         self.declare_parameter('safety_topic', '/safety/speed_limit')
@@ -56,6 +57,7 @@ class PurePursuitNode(Node):
         self.steering_limit = float(self.get_parameter('steering_limit').value)
         self.control_rate = float(self.get_parameter('control_rate').value)
         self.stop_after_laps = int(self.get_parameter('stop_after_laps').value)
+        self.brake_after_s = float(self.get_parameter('brake_after_s').value)
         self.lap_arming_fraction = float(self.get_parameter('lap_arming_fraction').value)
         self.lap_radius = float(self.get_parameter('lap_radius').value)
         self.safety_topic = self.get_parameter('safety_topic').value
@@ -88,6 +90,7 @@ class PurePursuitNode(Node):
         self.lap_count = 0
         self.lap_armed = False
         self.finished = False
+        self.braking = False
         self.run_started_at = None
         self.safety_limit = None
         self.safety_received_at = None
@@ -182,6 +185,17 @@ class PurePursuitNode(Node):
         if self.finished:
             self._publish_drive(0.0, 0.0)
             return
+
+        if self.brake_after_s > 0.0:
+            elapsed = (self.get_clock().now() - self.run_started_at).nanoseconds / 1e9
+            if elapsed >= self.brake_after_s:
+                if not self.braking:
+                    self.braking = True
+                    self.get_logger().info(
+                        f'Brake event at {elapsed:.2f} s; commanding zero speed'
+                    )
+                self._publish_drive(0.0, 0.0)
+                return
 
         x, y = self.pose
         distances = np.hypot(self.xy[:, 0] - x, self.xy[:, 1] - y)

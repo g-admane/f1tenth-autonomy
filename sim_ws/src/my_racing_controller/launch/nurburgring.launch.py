@@ -54,6 +54,7 @@ def generate_launch_description():
     path_file = os.path.join(project_share, 'config', 'nuerburgring_raceline.csv')
     map_name = os.environ.get('F1TENTH_MAP', 'Nuerburgring_map')
     use_opponent = os.environ.get('F1TENTH_OPPONENT', '0') == '1'
+    opponent_brake_s = float(os.environ.get('F1TENTH_OPPONENT_BRAKE_S', '0.0'))
     map_base = os.path.join(project_share, 'maps', map_name)
     reference_map = os.path.join(project_share, 'maps', 'Nuerburgring_map.yaml')
     bridge_config = os.path.join(bridge_share, 'config', 'sim.yaml')
@@ -125,6 +126,7 @@ def generate_launch_description():
                 'lookahead_distance': 1.0,
                 'lookahead_speed_gain': 0.10,
                 'stop_after_laps': 1,
+                'brake_after_s': opponent_brake_s,
                 'require_safety': False,
                 'safety_topic': '/opp_unused_safety',
             }
