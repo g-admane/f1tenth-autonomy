@@ -3,7 +3,8 @@
 import math
 
 from my_racing_controller.safety_logic import (
-    front_clearance, speed_limit, stopping_distance, time_to_collision
+    front_clearance, residual_clearance, speed_limit, stopping_distance,
+    time_to_collision
 )
 
 
@@ -79,3 +80,46 @@ def test_speed_limit_uses_the_distance_branch():
     assert math.isclose(stop_distance, 1.0412, rel_tol=1e-3)
     assert math.isclose(ttc, 0.3)
     assert math.isclose(limit, 1.35, rel_tol=2e-2)
+
+
+def test_residual_clearance_ignores_known_map_returns():
+    expected = [5.0, 5.0, 5.0, 5.0, 5.0]
+    actual = [5.0, 5.0, 5.0, 5.0, 5.0]
+    assert residual_clearance(
+        actual, expected, -0.2, 0.1, 0.2, 0.2
+    ) == float('inf')
+
+
+def test_residual_clearance_finds_unmapped_object():
+    expected = [5.0, 5.0, 5.0, 5.0, 5.0]
+    actual = [5.0, 5.0, 1.2, 5.0, 5.0]
+    assert math.isclose(
+        residual_clearance(actual, expected, -0.2, 0.1, 0.2, 0.2),
+        1.2,
+    )
+
+
+def test_residual_clearance_ignores_side_object():
+    expected = [5.0, 5.0, 5.0, 5.0, 5.0]
+    actual = [1.2, 5.0, 5.0, 5.0, 5.0]
+    assert residual_clearance(
+        actual, expected, -0.2, 0.1, 0.1, 0.2
+    ) == float('inf')
+
+
+def test_residual_clearance_rejects_isolated_beam():
+    expected = [5.0] * 7
+    actual = [5.0, 5.0, 1.2, 5.0, 5.0, 5.0, 5.0]
+    assert residual_clearance(
+        actual, expected, -0.3, 0.1, 0.3, 0.2, min_cluster_beams=3
+    ) == float('inf')
+
+
+def test_residual_clearance_accepts_beam_cluster():
+    expected = [5.0] * 7
+    actual = [5.0, 1.2, 1.3, 1.4, 5.0, 5.0, 5.0]
+    assert math.isclose(
+        residual_clearance(actual, expected, -0.3, 0.1, 0.3, 0.2,
+                           min_cluster_beams=3),
+        1.2,
+    )

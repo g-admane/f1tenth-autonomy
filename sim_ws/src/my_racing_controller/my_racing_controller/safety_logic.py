@@ -19,6 +19,31 @@ def front_clearance(ranges, angle_min, angle_increment, front_half_angle_rad):
     return float(selected.min())
 
 
+def residual_clearance(actual_ranges, expected_ranges, angle_min,
+                       angle_increment, front_half_angle_rad, residual_threshold,
+                       min_cluster_beams=1):
+    """Return the nearest range that is closer than the map prediction."""
+    actual = np.asarray(actual_ranges, dtype=float)
+    expected = np.asarray(expected_ranges, dtype=float)
+    if actual.size == 0 or actual.size != expected.size:
+        return float('inf')
+    angles = angle_min + np.arange(actual.size) * angle_increment
+    in_cone = np.abs(angles) <= front_half_angle_rad
+    valid = in_cone & np.isfinite(actual) & np.isfinite(expected) & (actual > 0.05)
+    unknown = valid & (actual < expected - residual_threshold)
+    if min_cluster_beams > 1 and np.any(unknown):
+        selected = np.zeros_like(unknown)
+        indices = np.flatnonzero(unknown)
+        groups = np.split(indices, np.flatnonzero(np.diff(indices) > 1) + 1)
+        for group in groups:
+            if group.size >= min_cluster_beams:
+                selected[group] = True
+        unknown = selected
+    if not np.any(unknown):
+        return float('inf')
+    return float(actual[unknown].min())
+
+
 def stopping_distance(velocity, max_deceleration, reaction_time,
                       stop_margin, min_stop_distance):
     """

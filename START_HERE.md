@@ -351,7 +351,7 @@ The default launch starts only the bridge and controller and is headless. There 
 
 ### Added a LiDAR safety layer
 
-The optional `safety_node` reads `/scan` and `/ego_racecar/odom`, checks a ±12 degree forward cone, and publishes a speed limit. It uses the current speed to compute a stopping distance and time to collision, then slows or stops based on those values. The controller caps its requested speed with that limit.
+The optional `safety_node` reads `/scan` and `/ego_racecar/odom`, checks a ±12 degree forward cone, and publishes a speed limit. It uses the current speed to compute a stopping distance and time to collision, then slows or stops based on those values. It can also predict the LiDAR scan from the original track map and ignore known walls, so only unmapped obstacles create a residual. The controller caps its requested speed with that limit.
 
 The safety node is enabled with `use_safety:=true`. The `run_safety.sh` script turns it on. The controller is configured to require safety messages in that mode, so if the safety node disappears it commands zero speed.
 
@@ -515,7 +515,9 @@ The RViz mode starts those two plus:
 - `robot_state_publisher`
 - `rviz2`
 
-Safety mode also starts `safety_node`. The safety node prints `Safety CLEAR`, `Safety SLOW`, or `Safety STOP` when its front clearance crosses the thresholds. A safety run that stays on the clean track normally prints `Safety CLEAR` and occasional `Safety SLOW` messages.
+Safety mode also starts `safety_node`. With the map filter on, a clean run normally prints `Safety CLEAR` and no `Safety SLOW` messages. The front-cone ablation prints `Safety SLOW` because the raw scan sees track walls.
+
+The map filter is on by default. To see the front-cone-only ablation, run `bash scripts/run_safety_front_cone.sh`.
 
 The controller will log:
 
@@ -652,19 +654,21 @@ The safety layer is a separate node so the controller does not have to know how 
 At 50 Hz, it:
 
 1. Reads the latest `/scan` and `/ego_racecar/odom`.
-2. Keeps beams within ±12 degrees of the car's forward direction.
-3. Takes the smallest valid range in that sector.
-4. Computes a stopping distance from the current speed and a time to collision.
-5. Maps those values to a speed limit.
-6. Publishes `/safety/speed_limit`, `/safety/front_clearance`, `/safety/stop_distance`, and `/safety/time_to_collision`.
+2. Pairs each scan with the odometry pose that has the same header timestamp.
+3. Predicts what the LiDAR should see from the original track map.
+4. Keeps beams within ±12 degrees of the car's forward direction.
+5. Takes the smallest actual range that is shorter than the predicted map range by more than 0.20 m and is part of at least three adjacent beams.
+6. Computes a stopping distance from the current speed and a time to collision.
+7. Maps those values to a speed limit.
+8. Publishes `/safety/speed_limit`, `/safety/front_clearance`, `/safety/unknown_clearance`, `/safety/stop_distance`, and `/safety/time_to_collision`.
 
 The stopping distance is `max(min_stop, v^2 / (2 a) + v t_react + margin)`. The minimum stop distance is 0.60 m. The maximum deceleration used is 9.51 m/s², the reaction time is 0.05 s, and the stopping distance reached about 1.04 m at 4 m/s. TTC is clearance divided by current speed. The node stops if clearance is below the stopping distance or TTC is below 0.15 s. It slows if clearance is within the stop distance plus 0.60 m, or TTC is below 0.40 s.
 
 The controller takes the minimum of its normal speed and this limit.
 
-On a clean lap the car does not stop. It still slows in tight sections because the forward cone sometimes sees walls. The measured adaptive safety cost was about 0.5 seconds on a 116.5 second lap. It used 216 safety interventions, compared with 394 for the earlier fixed-threshold version.
+On a clean lap the map filter removes the known walls, so the car does not slow. The measured map-aware clean lap was 116.5 seconds with zero safety interventions, zero collisions, and zero obstacle STOP commands. The raw front cone still sees walls; the front-cone ablation used 216 interventions and cost 0.5 seconds.
 
-The obstacle test uses a second map with a 0.8 m black square at the 100 m point on the raceline. The car slows, logs `Safety STOP: clearance 0.58 m, stop 0.60 m, TTC 0.41 s`, and stops. In the recorded run it stopped at 29.6 seconds with 0.48 m minimum front clearance and no collision.
+The obstacle test uses a second map with a 0.8 m black square at the 100 m point on the raceline. The simulator loads the obstacle map, while the safety node keeps the original track map as its prior. That models an obstacle that appears after mapping. The car slows, logs `Safety STOP: obstacle 0.58 m, raw 0.58 m, stop 0.60 m, TTC 0.42 s`, and stops. In the recorded run it stopped at 29.4 seconds with 0.48 m minimum front clearance and no collision.
 
 Run the safety layer yourself with:
 
@@ -684,7 +688,7 @@ Or run the obstacle test:
 bash scripts/run_safety_obstacle.sh
 ```
 
-This is an engineering safety layer. It uses a forward cone and current speed. It does not predict a moving obstacle's path. A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated it.
+This is a map-referenced safety layer. It assumes an accurate prior map and accurate localization. An obstacle that is already in the prior map is treated as known geometry, so lane semantics is still future work. Moving obstacles are not tested yet. A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated it; the map prior proved more reliable.
 
 ---
 
@@ -708,9 +712,9 @@ Cross-track error is the distance between the car and the nearest point on the r
 
 The lap time is a wall-clock measurement from the bag timestamps. The simulator runs close to real time on this machine.
 
-The adaptive safety clean lap was 117.0 s. It had no collisions, 216 speed-limit interventions (3.5% of recorded post-start samples), a minimum front clearance of 1.14 m, a minimum TTC of 0.34 s, and a minimum speed limit of 2.63 m/s. It did not stop. The safety layer cost about 0.5 s, or 0.4%, on this lap. The earlier fixed-threshold version used 394 interventions and cost 0.6 s.
+The map-aware safety clean lap was 116.5 s. It had no collisions, zero safety interventions, a minimum raw front clearance of 1.14 m, and no unmapped obstacle. It did not slow or stop. The front-cone ablation used 216 interventions and cost 0.5 s; fixed thresholds used 394 interventions and cost 0.6 s.
 
-The obstacle test stopped at 29.6 s, 0.48 m from the obstacle, with no collision. It did not finish the lap because the obstacle remains in the car's path.
+The map-aware obstacle test stopped at 29.4 s, 0.48 m from the obstacle, with no collision. It did not finish the lap because the obstacle remains in the car's path.
 
 ---
 
@@ -729,12 +733,12 @@ It does not:
 - run on a physical car;
 - have a video/GIF yet.
 
-The safety layer is now adaptive, but it still uses a forward cone. It does not predict moving obstacles or know the lane boundaries.
+The safety layer is now map-aware, but it assumes an accurate prior map and accurate localization. It does not yet test moving obstacles or handle an obstacle that is already in the prior map.
 
 The next technical milestones are:
 
-1. Test moving obstacles and recovery behavior.
-2. Add a lane-aware safety corridor.
+1. Test a moving obstacle using a second agent.
+2. Evaluate the map filter under localization error.
 3. Add Stanley and MPC/MPPI controllers.
 4. Add AMCL and a localization pipeline.
 5. Add multiple seeds and a full benchmark table.
@@ -952,10 +956,11 @@ For now, we are intentionally slowing down. The sequence is:
 4. Watch it live in RViz. Done.
 5. Add the safety layer. Done.
 6. Upgrade the safety layer to speed-dependent braking and TTC. Done.
-7. Test moving obstacles.
-8. Add localization.
-9. Compare controllers.
-10. Then return to GitHub maintenance and profile polish.
+7. Add map-prior wall filtering and show the ablation. Done.
+8. Test moving obstacles.
+9. Add localization.
+10. Compare controllers.
+11. Then return to GitHub maintenance and profile polish.
 
 ---
 
@@ -974,9 +979,13 @@ bash scripts/run_baseline.sh
 # Optional live RViz view
 bash scripts/run_baseline_viz.sh
 
-# Safety mode
+# Safety mode (map-aware)
 bash scripts/run_safety.sh
 bash scripts/run_safety_viz.sh
+
+# Front-cone ablation
+bash scripts/run_safety_front_cone.sh
+bash scripts/run_safety_front_cone_viz.sh
 
 # Static obstacle test
 bash scripts/run_safety_obstacle.sh
@@ -1016,8 +1025,10 @@ START_HERE.md                                  this file
 env.sh                                         environment setup
 scripts/run_baseline.sh                        start the headless run
 scripts/run_baseline_viz.sh                    start the run with live RViz
-scripts/run_safety.sh                          start with LiDAR safety
+scripts/run_safety.sh                          start with map-aware LiDAR safety
 scripts/run_safety_viz.sh                      start safety with live RViz
+scripts/run_safety_front_cone.sh               front-cone ablation
+scripts/run_safety_front_cone_viz.sh           front-cone ablation with RViz
 scripts/run_safety_obstacle.sh                 static obstacle stop test
 scripts/analyze_bag.py                         measure a recorded run
 scripts/plot_trajectory.py                     draw the path

@@ -37,9 +37,26 @@ The optional visualization starts a map server, a robot model, and RViz. In the 
 
 The RViz process logs a GLSL shader warning on this machine (`active samplers with a different type refer to the same texture image unit`). The map still renders in the verified test. This is a known RViz/OpenGL issue, not a project failure.
 
-## LiDAR safety layer
+## Map-referenced LiDAR safety layer
 
-The optional safety node reads `/scan` and `/ego_racecar/odom`. It keeps the forward sector within ±12 degrees and computes a speed cap from the current speed. The controller treats that cap as its maximum requested speed. If the safety node is enabled and its messages disappear for more than 0.50 s, the controller commands zero speed.
+The optional safety node has two layers.
+
+1. **Map-prior check.** It predicts what the LiDAR should see from the original track map and compares that with the live scan. Known track walls cancel out. A shorter measured range is an unmapped object.
+2. **Adaptive stopping and TTC.** The nearest unmapped object is passed through the speed-dependent stopping-distance and time-to-collision law. The result is a speed cap.
+
+The map filter is on by default. It uses the original `Nuerburgring_map.yaml` as its prior. The static-obstacle test loads `Nuerburgring_obstacle_map.png` in the simulator, while the safety node keeps the original track map as its prior. That models an obstacle that appears after mapping. If the obstacle were already in the prior map, the map filter would see it as known wall geometry. That is the lane-semantics gap the project does not solve yet.
+
+The node pairs each scan with the odometry pose that has the same header timestamp. This matters: using the latest odom with a slightly older scan produced a false SLOW at a tight wall; exact timestamp pairing removed it.
+
+| Map-filter setting | Default |
+|---|---:|
+| Reference map | `Nuerburgring_map.yaml` |
+| Expected scan | 1080 beams, 4.7 rad |
+| LiDAR offset | 0.275 m |
+| Residual threshold | 0.20 m |
+| Minimum adjacent beams | 3 |
+| Scan/odom pairing | exact header timestamp |
+| Map filter disabled with | `use_map_filter:=false` |
 
 The node computes:
 
@@ -49,11 +66,10 @@ stopping_distance = max(min_stop_distance,
 TTC = clearance / max(v, 0.001)
 ```
 
-It stops when the clearance is below the stopping distance or when TTC is below `ttc_stop`. It slows when the clearance is below `stopping_distance + slow_gap`, or when TTC is below `ttc_slow`. The speed limit blends between those conditions.
+It stops when the clearance is below the stopping distance or when TTC is below `ttc_stop`. It slows when the clearance is below `stopping_distance + slow_gap`, or when TTC is below `ttc_slow`.
 
-| Safety setting | Default |
+| Adaptive-safety setting | Default |
 |---|---:|
-| Forward half-angle | ±12° |
 | Maximum deceleration used for stopping distance | 9.51 m/s² |
 | Reaction time | 0.05 s |
 | Stop margin | 0.00 m |
@@ -67,25 +83,24 @@ It stops when the clearance is below the stopping distance or when TTC is below 
 | Odometry timeout | 0.25 s |
 | Safety message timeout in controller | 0.50 s |
 
-The node publishes `/safety/speed_limit`, `/safety/front_clearance`, `/safety/stop_distance`, and `/safety/time_to_collision`. The last two make the speed-dependent logic observable.
-
-The earlier version used fixed thresholds of 1.50 m for slowing and 0.60 m for stopping. Its results are preserved as a useful ablation in `results/safety_fixed_clean_analysis/` and `results/safety_fixed_obstacle_analysis/`.
+The node publishes `/safety/speed_limit`, `/safety/front_clearance`, `/safety/unknown_clearance`, `/safety/stop_distance`, and `/safety/time_to_collision`. The controller caps its requested speed and stops if safety messages disappear while safety mode is active.
 
 ### Clean-lap trade-off
 
-| Run | Lap time | Collisions | Safety interventions | Min front clearance | Min speed limit | Min TTC |
+| Run | Lap time | Collisions | Safety interventions | Min raw front clearance | Min unknown clearance | Min TTC |
 |---|---:|---:|---:|---:|---:|---:|
-| Baseline, safety off | 116.5 s | 0 | 0 | n/a | n/a | n/a |
-| Fixed thresholds | 117.1 s | 0 | 394 samples (6.4%) | 1.13 m | 2.52 m/s | n/a |
-| Adaptive stopping distance and TTC | 117.0 s | 0 | 216 samples (3.5%) | 1.14 m | 2.63 m/s | 0.34 s |
+| Baseline, no safety | 116.5 s | 0 | 0 | n/a | n/a | n/a |
+| Fixed front-cone thresholds | 117.1 s | 0 | 394 samples (6.4%) | 1.13 m | n/a | n/a |
+| Adaptive front-cone stopping and TTC | 117.0 s | 0 | 216 samples (3.5%) | 1.14 m | n/a | 0.34 s |
+| Map-aware adaptive stopping and TTC | 116.5 s | 0 | 0 | 1.14 m | n/a | n/a |
 
-The adaptive version costs about **0.5 s (0.4%)** against the 116.5 s baseline. Compared with the fixed version, it cut safety interventions by about 45% while recovering about 0.12 s of lap time. The stopping-distance floor was 0.60 m and the speed-dependent part reached 1.04 m at maximum speed.
+The map-aware clean lap cost **0.0 s** against the 116.5 s baseline because it filtered every track wall. The raw forward cone still sees those walls, which is exactly why the front-cone versions intervened. The table is an ablation: fixed thresholds, adaptive TTC, then the map prior.
 
-It did not issue a STOP on the clean lap. The minimum front clearance was 1.14 m and the minimum TTC was 0.34 s.
+The map-aware clean result is 116.50 s with zero safety interventions, zero collisions, and zero obstacle STOP commands. `stop_distance` and TTC are still published but no speed cap is needed.
 
 ### Static obstacle test
 
-A test map adds a 0.8 m black square at the raceline point around `s = 100 m`. The map is generated by `scripts/make_obstacle_map.py` and is not used by the baseline.
+A test map adds a 0.8 m black square at the raceline point around `s = 100 m`. The simulator loads that map; the safety node's prior map is the original track. This is an unmapped obstacle, not a known wall.
 
 Run:
 
@@ -93,26 +108,50 @@ Run:
 bash scripts/run_safety_obstacle.sh
 ```
 
-The car slowed in the warning zone and then logged:
+The map filter found the unmapped obstacle and the car stopped. The log was:
 
 ```text
-Safety STOP: clearance 0.58 m, stop 0.60 m, TTC 0.41 s
+Safety STOP: obstacle 0.58 m, raw 0.58 m, stop 0.60 m, TTC 0.42 s
 ```
-
-It stopped before the obstacle.
 
 | Obstacle test metric | Result |
 |---|---:|
-| First stop time | 29.6 s |
+| First stop time | 29.4 s |
 | Collision | no |
-| Minimum front clearance | 0.48 m |
-| Minimum TTC | 0.31 s |
+| Minimum unknown clearance | 0.48 m |
+| Minimum raw front clearance | 0.48 m |
+| Minimum TTC | 0.32 s |
 | Minimum speed limit | 0.0 m/s |
-| Stop duration recorded | 6.7 s |
+| Stop duration recorded | 5.8 s |
 
-![Safety stop before static obstacle](results/safety_obstacle_analysis/trajectory.png)
+![Map-aware safety stop before unmapped obstacle](results/safety_obstacle_analysis/trajectory.png)
 
-This is an engineering safety layer, not a formal safety case. It uses a forward cone and the current speed. It does not predict moving obstacles. It also does not have lane semantics, so a wall inside the forward cone can still cause unnecessary slowing. A path-aware corridor was prototyped but not shipped because walls close to the raceline contaminated the corridor.
+The car did not complete the lap because the obstacle remains in the path. The map-aware obstacle run recorded 308 safety intervention samples, all caused by the actual unmapped obstacle.
+
+### Ablation and commands
+
+Run the current map-aware safety layer:
+
+```bash
+bash scripts/run_safety.sh
+bash scripts/run_safety_viz.sh
+```
+
+Run the static-obstacle test:
+
+```bash
+bash scripts/run_safety_obstacle.sh
+bash scripts/run_safety_obstacle_viz.sh
+```
+
+Reproduce the front-cone-only ablation:
+
+```bash
+bash scripts/run_safety_front_cone.sh
+bash scripts/run_safety_front_cone_viz.sh
+```
+
+This is a map-referenced safety layer, not a formal safety case. It assumes an accurate prior map and accurate localization. The current baseline uses simulator odometry, so localization error is not tested. Moving obstacles are not tested yet. An obstacle that is part of the prior map is intentionally treated as known geometry, which is why lane-aware reasoning remains future work. A path-following corridor was prototyped but not shipped because walls lie close to the raceline; the map prior proved more reliable.
 
 ## Project layout
 
@@ -130,6 +169,8 @@ f1tenth-autonomy/
 │   ├── run_baseline_viz.sh                 # optional RViz view
 │   ├── run_safety.sh
 │   ├── run_safety_viz.sh
+│   ├── run_safety_front_cone.sh
+│   ├── run_safety_front_cone_viz.sh
 │   ├── run_safety_obstacle.sh
 │   ├── run_safety_obstacle_viz.sh
 │   ├── make_obstacle_map.py
@@ -155,8 +196,10 @@ f1tenth-autonomy/
     │   └── odom.csv                      # ignored generated data
     ├── safety_fixed_clean_analysis/      # fixed-threshold safety ablation
     ├── safety_fixed_obstacle_analysis/
-    ├── safety_clean_analysis/            # adaptive safety clean lap
-    └── safety_obstacle_analysis/         # adaptive static obstacle test
+    ├── safety_adaptive_clean_analysis/   # adaptive front-cone ablation
+    ├── safety_adaptive_obstacle_analysis/
+    ├── safety_clean_analysis/            # map-aware safety clean lap
+    └── safety_obstacle_analysis/         # map-aware static obstacle test
 ```
 
 ## What changed from the original project
@@ -184,6 +227,7 @@ flowchart LR
     SAFETY -->|/safety/speed_limit| CTRL
     SAFETY -->|/safety/front_clearance| BAG
     SAFETY -->|/safety/speed_limit| BAG
+    SAFETY -->|/safety/unknown_clearance| BAG
     SAFETY -->|/safety/stop_distance, /safety/time_to_collision| BAG
     CTRL -->|/drive| BRIDGE
     CTRL -->|/tracked_path| RVIZ[RViz / analysis]
@@ -205,7 +249,8 @@ The upstream bridge uses a mixed namespace convention. This project follows it e
 | `/ego_racecar/collision` | `std_msgs/msg/Bool` | bridge output, added locally |
 | `/tracked_path` | `nav_msgs/msg/Path` | controller output |
 | `/safety/speed_limit` | `std_msgs/msg/Float32` | safety node output, controller input |
-| `/safety/front_clearance` | `std_msgs/msg/Float32` | safety node output, recorded for analysis |
+| `/safety/front_clearance` | `std_msgs/msg/Float32` | raw forward clearance |
+| `/safety/unknown_clearance` | `std_msgs/msg/Float32` | clearance after map-prior filtering |
 | `/safety/stop_distance` | `std_msgs/msg/Float32` | speed-dependent stopping distance |
 | `/safety/time_to_collision` | `std_msgs/msg/Float32` | current clearance divided by current speed |
 | `/tf` | TF2 | `map` to `ego_racecar/base_link` and `ego_racecar/laser` |
@@ -309,19 +354,19 @@ colcon test --packages-select my_racing_controller
 colcon test-result --verbose
 ```
 
-The package test suite currently reports **13 passed, 1 skipped**. The skipped test is the default copyright template test. The implemented checks cover raceline length, map/raceline consistency, steering direction, front-sector selection, stopping distance, TTC mapping, lint, and docstring style.
+The package test suite currently reports **18 passed, 1 skipped**. The skipped test is the default copyright template test. The implemented checks cover raceline length, map/raceline consistency, steering direction, front-sector selection, stopping distance, TTC mapping, map-residual filtering, lint, and docstring style.
 
 ## Current limitations
 
 - Localization is not yet tested. The baseline uses simulator odometry.
-- The adaptive safety layer uses a forward cone and current speed. It does not predict moving obstacles, and a wall inside the forward cone can still cause unnecessary slowing.
+- The map-aware safety layer assumes an accurate prior map and accurate localization. The baseline uses simulator odometry. An obstacle already present in the prior map is treated as known geometry, and moving obstacles are not tested yet.
 - There is one controller and no multi-seed comparison yet.
 - There is no recorded demo video or CI workflow yet.
 - The original custom stack in `ros2_ws` is an archive and should stay out of the active path.
 
 ## Next milestones
 
-1. Add moving-obstacle tests and a lane-aware safety corridor.
+1. Add a moving-obstacle test using a second agent, then evaluate the map filter under localization error.
 2. Publish simulated time and lap status, then benchmark Pure Pursuit vs Stanley vs an MPC/MPPI controller.
 3. Add AMCL and a localization pipeline after the odometry baseline remains clean.
 4. Add a short demo video and a CI workflow.

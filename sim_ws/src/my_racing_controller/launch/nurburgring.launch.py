@@ -34,9 +34,11 @@ def generate_launch_description():
     path_file = os.path.join(project_share, 'config', 'nuerburgring_raceline.csv')
     map_name = os.environ.get('F1TENTH_MAP', 'Nuerburgring_map')
     map_base = os.path.join(project_share, 'maps', map_name)
+    reference_map = os.path.join(project_share, 'maps', 'Nuerburgring_map.yaml')
     bridge_config = os.path.join(bridge_share, 'config', 'sim.yaml')
     use_rviz = LaunchConfiguration('use_rviz')
     use_safety = LaunchConfiguration('use_safety')
+    use_map_filter = LaunchConfiguration('use_map_filter')
     rviz_condition = IfCondition(use_rviz)
     safety_condition = IfCondition(use_safety)
 
@@ -92,6 +94,8 @@ def generate_launch_description():
             {
                 'scan_topic': '/scan',
                 'odom_topic': '/ego_racecar/odom',
+                'use_map_filter': ParameterValue(use_map_filter, value_type=bool),
+                'reference_map': reference_map,
                 'front_half_angle_deg': 12.0,
                 'max_deceleration': 9.51,
                 'reaction_time': 0.05,
@@ -100,6 +104,8 @@ def generate_launch_description():
                 'slow_gap': 0.6,
                 'ttc_stop': 0.15,
                 'ttc_slow': 0.4,
+                'residual_threshold': 0.20,
+                'min_cluster_beams': 3,
                 'min_speed': 0.4,
                 'max_speed': 4.0,
                 'scan_timeout': 0.25,
@@ -161,6 +167,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_rviz', default_value='false'),
         DeclareLaunchArgument('use_safety', default_value='false'),
+        DeclareLaunchArgument('use_map_filter', default_value='true'),
         bridge,
         safety_node,
         controller,
